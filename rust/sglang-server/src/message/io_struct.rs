@@ -54,6 +54,21 @@ wire_struct! {
         /// The scheduler's routing key slot, which this server leaves unset.
         routing_key: (),
         require_reasoning: bool,
+        /// Python decodes by position. Emit the intervening fields with their
+        /// defaults so `extra_key` and `cache_salt` land at indices 35 and 44.
+        priority: (),
+        /// Caller-defined cache namespace; see [`GenerateRequest::extra_key`].
+        extra_key: Option<&'a str>,
+        no_logs: bool,
+        return_bytes: bool,
+        return_entropy: bool,
+        need_wait_for_mm_inputs: (),
+        num_items_assigned: (),
+        encoder_urls: (),
+        multi_item_delimiter_indices: (),
+        time_stats: (),
+        /// Per-tenant radix-tree salt; see [`GenerateRequest::cache_salt`].
+        cache_salt: Option<&'a str>,
     }
 }
 
@@ -117,6 +132,17 @@ impl<'a> From<&'a GenerateRequest> for TokenizedGenerateReqInput<'a> {
             disagg_prefill_dp_rank: req.disagg_prefill_dp_rank,
             routing_key: (),
             require_reasoning: req.require_reasoning,
+            priority: (),
+            extra_key: req.extra_key.as_deref(),
+            no_logs: false,
+            return_bytes: false,
+            return_entropy: false,
+            need_wait_for_mm_inputs: (),
+            num_items_assigned: (),
+            encoder_urls: (),
+            multi_item_delimiter_indices: (),
+            time_stats: (),
+            cache_salt: req.cache_salt.as_deref(),
         }
     }
 }
@@ -183,9 +209,10 @@ mod tests {
         let bytes = TokenizedGenerateReqInput::from(&req).encode().unwrap();
         let val = rmpv::decode::read_value(&mut &bytes[..]).unwrap();
         let arr = val.as_array().expect("array");
-        // msgspec requires >= 14 (through `stream`); we emit through
-        // `require_reasoning`. The decoder defaults the remaining fields.
-        assert_eq!(arr.len(), 34, "header ends at require_reasoning");
+        // msgspec requires >= 14 (through `stream`); we emit through `cache_salt`,
+        // the last field Python declares, because the two cache namespaces below
+        // sit at fixed positions in a POSITIONAL array.
+        assert_eq!(arr.len(), 45, "header ends at cache_salt");
         assert_eq!(arr[0].as_str(), Some("TokenizedGenerateReqInput"));
         assert_eq!(arr[1].as_str(), Some("r1"));
         assert!(arr[5].is_nil(), "idx 5 must be input_embeds (nil)");
@@ -250,5 +277,76 @@ mod tests {
         assert_eq!(arr[31].as_i64(), Some(4), "disagg_prefill_dp_rank at 31");
         assert!(arr[32].is_nil(), "routing_key at 32");
         assert_eq!(arr[33].as_bool(), Some(false), "require_reasoning at 33");
+    }
+
+    /// The two cache namespaces must land on Python's wire indices 35 and 44,
+    /// each in its OWN slot, with the unported block around them holding its
+    /// msgspec default. A shift here costs a tenant its isolation without saying
+    /// so: the scheduler reads a namespace out of the wrong slot (or none at all)
+    /// and reuses another request's prefix. The receiver pins the same two
+    /// indices — `test_io_struct.py::TestTokenizedReqInputMsgpack::
+    /// test_cache_namespace_wire_indices`.
+    #[test]
+    fn header_cache_namespace_block_is_positionally_aligned() {
+        let encode = |extra_key: Option<&str>, cache_salt: Option<&str>| {
+            let req = GenerateRequest {
+                rid: "r1".into(),
+                text: Some("hi".into()),
+                extra_key: extra_key.map(str::to_owned),
+                cache_salt: cache_salt.map(str::to_owned),
+                ..Default::default()
+            };
+            let bytes = TokenizedGenerateReqInput::from(&req).encode().unwrap();
+            rmpv::decode::read_value(&mut &bytes[..]).unwrap()
+        };
+
+        let both = encode(Some("tenant-A"), Some("salt-B"))
+            .as_array()
+            .unwrap()
+            .clone();
+        assert_eq!(both.len(), 45, "header ends at cache_salt");
+        assert!(both[34].is_nil(), "priority at 34");
+        assert_eq!(
+            both[35].as_str(),
+            Some("tenant-A"),
+            "extra_key at 35, not concatenated into anything"
+        );
+        for (idx, name) in [
+            (36, "no_logs"),
+            (37, "return_bytes"),
+            (38, "return_entropy"),
+        ] {
+            // msgspec takes a real `bool` here, so nil would be a type error.
+            assert_eq!(both[idx].as_bool(), Some(false), "{name} at {idx}");
+        }
+        for slot in &both[39..44] {
+            // `need_wait_for_mm_inputs` … `time_stats`: all Optional, so nil is
+            // their default.
+            assert!(slot.is_nil(), "unported defaulted slot");
+        }
+        assert_eq!(both[44].as_str(), Some("salt-B"), "cache_salt at 44");
+
+        // Each field is independent: one set, the other absent (the omitted case
+        // costs two nils and nothing else), and the pre-existing 3.3.0 header for
+        // the same request still decodes with both unset.
+        for (name, arr, extra_key, cache_salt) in [
+            (
+                "extra_key only",
+                encode(Some("tenant-A"), None),
+                Some("tenant-A"),
+                None,
+            ),
+            (
+                "cache_salt only",
+                encode(None, Some("salt-B")),
+                None,
+                Some("salt-B"),
+            ),
+            ("both omitted", encode(None, None), None, None),
+        ] {
+            let arr = arr.as_array().unwrap().clone();
+            assert_eq!(arr[35].as_str(), extra_key, "{name}");
+            assert_eq!(arr[44].as_str(), cache_salt, "{name}");
+        }
     }
 }
