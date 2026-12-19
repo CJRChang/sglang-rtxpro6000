@@ -47,7 +47,8 @@
 //! outputs, and unary or streamed text / reasoning / function-call /
 //! custom-tool-input output with usage — with the scheduler's own termination as
 //! `completed` / `incomplete` / `failed`. User and tool turns can carry inline
-//! PNG/JPEG images. The route refuses other media,
+//! PNG/JPEG images and http(s) image URLs, which the route fetches once it is
+//! certain the request will run. The route refuses other media,
 //! other `include` values, logprobs, hosted tools and multiple outputs.
 
 use std::collections::HashMap;
@@ -229,7 +230,7 @@ async fn create(state: Arc<AppState>, mut plan: Plan, stream: bool) -> Response 
     }
     let tools_slice = tools.as_deref().unwrap_or_default();
 
-    let (chat, prompt, mm) =
+    let (chat, prompt, mut mm) =
         match prepare_chat_with_media(&state, chat, None, plan.initial_tools.take()) {
             Ok(prepared) => prepared,
             Err(response) => return response,
@@ -250,6 +251,13 @@ async fn create(state: Arc<AppState>, mut plan: Plan, stream: bool) -> Response 
         Err(message) => return Failure::bad(message, None).respond(),
     };
 
+    // Every cheap rejection has run by now; fetch URL image sources once, on
+    // the way to the one submission this route makes.
+    if let Some(mm) = mm.as_mut()
+        && let Err(error) = crate::api_server::prefetch::prefetch(mm).await
+    {
+        return Failure::bad(error, Some("input")).respond();
+    }
     let created = plan.created;
     let model = chat.model.clone();
     let parallel_tool_calls = chat.parallel_tool_calls.unwrap_or(true);
@@ -1091,10 +1099,13 @@ fn chat_content(content: Option<&Value>, images_allowed: bool) -> Result<Value, 
                         let url = image
                             .as_str()
                             .or_else(|| image.get("url").and_then(Value::as_str))
-                            .filter(|u| super::chat::is_inline_image_data_url(u))
+                            .filter(|u| {
+                                super::chat::is_inline_image_data_url(u)
+                                    || super::chat::is_http_image_url(u)
+                            })
                             .ok_or_else(|| {
                                 Failure::bad(
-                                    "images require inline PNG or JPEG data URLs",
+                                    "images require inline PNG or JPEG data URLs or http(s) URLs",
                                     Some("input"),
                                 )
                             })?;

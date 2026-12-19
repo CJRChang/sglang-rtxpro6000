@@ -832,7 +832,7 @@ async fn stateful_and_unsupported_options_are_refused_before_submit() {
         ),
         (
             json!({"input": [{"role": "user", "content": [
-                {"type": "input_image", "image_url": "http://example.com/x.png"}
+                {"type": "input_image", "image_url": "file:///tmp/never-read.png"}
             ]}]}),
             "input",
         ),
@@ -911,7 +911,7 @@ async fn stateful_and_unsupported_options_are_refused_before_submit() {
         // A tool result is text here: media in one has nowhere to go.
         (
             json!({"input": [{"type": "function_call_output", "call_id": "c1", "output": [
-                {"type": "input_image", "image_url": "http://example.com/x.png"}
+                {"type": "input_image", "image_url": "file:///tmp/never-read.png"}
             ]}]}),
             "input",
         ),

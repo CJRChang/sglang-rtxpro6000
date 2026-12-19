@@ -599,6 +599,18 @@ async fn chat_completions(
     let mut prompt_token_ids = Vec::new();
 
     let mut prompt = Some(prompt);
+    // One fetch per request, whatever `n` is. `image_data` and `image_slots`
+    // move into the base copy — no second clone of the inline payload — every
+    // choice below still gets its own `MmData`, and cloning `prefetched`
+    // bumps `Bytes` refcounts rather than copying buffers. Runs after the
+    // budget check and validation, before the first submission; a failed
+    // fetch is this route's plain 400.
+    let mut base_mm = image_data.map(|data| chat_mm(data, image_slots));
+    if let Some(mm) = base_mm.as_mut()
+        && let Err(error) = crate::api_server::prefetch::prefetch(mm).await
+    {
+        return openai_error(StatusCode::BAD_REQUEST, error, false);
+    }
     for index in 0..n {
         let rid = Rid::from_client(&format!("{response_id}-{index}"));
         let choice_prompt = if index + 1 == n {
@@ -626,10 +638,9 @@ async fn chat_completions(
             // add another BOS/EOS (Python's `add_special_tokens=False`).
             skip_special_tokens: true,
             // The same `image_data` a native `/generate` call would carry, so the
-            // request enters the pipeline through the one door that exists.
-            mm: image_data
-                .as_ref()
-                .map(|data| chat_mm(data.clone(), image_slots.clone())),
+            // request enters the pipeline through the one door that exists; URL
+            // sources in it were fetched once for the whole request above.
+            mm: base_mm.as_ref().map(|mm| copy_mm(mm)),
             sampling_params: sampling.clone(),
             stream,
             require_reasoning,
@@ -702,15 +713,17 @@ enum ImageRoles {
     UserAndTool,
 }
 
-/// Ordered in-memory image sources of an OpenAI chat request, ready for
+/// Ordered image sources of an OpenAI chat request, ready for
 /// `GenerateRequest::mm.image_data` (the native `/generate` MM pipeline takes
 /// `data:` URLs as plain strings).
 ///
 /// Takes the serialized `messages` so the walk is the same one
 /// [`super::contains_media`] already performs, and so a caller can pass either
 /// the parsed request or raw JSON. Only image parts of the permitted roles are
-/// accepted, and only as inline `data:` URLs of PNG/JPEG bytes. No image
-/// can trigger a fetch from the network or disk.
+/// accepted, and only as inline `data:` URLs of PNG/JPEG bytes or `http(s)`
+/// URLs; file URLs and disk paths are never fetched. A URL source stays a
+/// plain string in the list — the route fetches it once through the prefetch
+/// step, after this walk, before anything is submitted.
 /// The route checks only the declared content type; the worker decodes the
 /// actual bytes and applies its own format policy.
 ///
@@ -769,11 +782,11 @@ fn chat_image_data(messages: &Value, roles: ImageRoles) -> Result<Vec<String>, S
                 .and_then(|image| image.get("url"))
                 .or_else(|| part.get("image"))
                 .and_then(serde_json::Value::as_str)
-                .ok_or_else(|| "image message content must carry a data: URL".to_string())?;
-            if !is_inline_image_data_url(url) {
+                .ok_or_else(|| "image message content must carry a URL".to_string())?;
+            if !is_inline_image_data_url(url) && !is_http_image_url(url) {
                 return Err(
                     "unsupported image source: only inline data:image/png and data:image/jpeg \
-                     base64 URLs are supported; remote and file URLs are never fetched"
+                     base64 URLs and http(s) URLs are supported; file URLs are never fetched"
                         .to_string(),
                 );
             }
@@ -784,7 +797,7 @@ fn chat_image_data(messages: &Value, roles: ImageRoles) -> Result<Vec<String>, S
 }
 
 /// An in-memory PNG/JPEG `data:` URL — the only image source this endpoint
-/// resolves, because it needs no I/O (the MM worker decodes the base64 inline).
+/// decodes without I/O (the MM worker decodes the base64 inline).
 pub(super) fn is_inline_image_data_url(url: &str) -> bool {
     let Some(rest) = url.strip_prefix("data:image/") else {
         return false;
@@ -809,11 +822,32 @@ fn chat_image_payload(images: Vec<String>) -> Option<rmpv::Value> {
         .then(|| rmpv::Value::Array(images.into_iter().map(rmpv::Value::from).collect()))
 }
 
-/// One choice's packed sources. A text request keeps `mm` unset.
+/// A remote image source — the only image source that needs I/O: the route
+/// fetches it once through the prefetch step before submitting anything.
+/// Re-exported by `openai.rs` for the Anthropic route, which funnels URL
+/// sources into the same message walk.
+pub(in crate::api_server) fn is_http_image_url(url: &str) -> bool {
+    url.starts_with("http://") || url.starts_with("https://")
+}
+
+/// One choice's packed sources. A text request keeps `mm` unset. URL sources
+/// are still plain strings here; the route's prefetch step fills `prefetched`
+/// before the request is submitted.
 fn chat_mm(image_data: rmpv::Value, image_slots: Option<Vec<bool>>) -> Box<MmData> {
     Box::new(MmData {
         image_data: Some(image_data),
         image_slots,
+        ..Default::default()
+    })
+}
+
+/// Another choice's copy of the fetched sources. Cloning `prefetched` bumps
+/// `Bytes` refcounts — downloaded bytes are not re-copied per choice.
+fn copy_mm(mm: &MmData) -> Box<MmData> {
+    Box::new(MmData {
+        image_data: mm.image_data.clone(),
+        image_slots: mm.image_slots.clone(),
+        prefetched: mm.prefetched.clone(),
         ..Default::default()
     })
 }
@@ -3179,15 +3213,41 @@ mod tests {
         );
     }
 
-    /// Anything the pipeline would have to fetch, decode as another media type,
-    /// or hang on another mime is rejected at the route, before a token is spent.
+    /// URL sources join inline data URLs, in message order, with role rules
+    /// unchanged (only user content is walked here).
     #[test]
-    fn chat_image_data_rejects_http_and_other_media() {
+    fn chat_image_data_accepts_http_urls_in_order() {
+        let images = chat_image_data(
+            &serde_json::json!([
+                {"role": "user", "content": [
+                    {"type": "image_url", "image_url": {"url": "http://x.example/a.png"}},
+                    {"type": "text", "text": "between"},
+                    {"type": "image_url", "image_url": {"url": "https://x.example/b.jpg"}},
+                ]},
+                {"role": "assistant", "content": "plain text"}
+            ]),
+            ImageRoles::User,
+        )
+        .unwrap();
+        assert_eq!(
+            images,
+            vec![
+                "http://x.example/a.png".to_owned(),
+                "https://x.example/b.jpg".to_owned()
+            ],
+        );
+    }
+
+    /// Anything the pipeline would have to read from disk, decode as another
+    /// media type, or hang on another mime is rejected at the route, before a
+    /// token is spent — except http(s), which the route fetches.
+    #[test]
+    fn chat_image_data_rejects_file_and_other_media() {
         let with =
             |part: serde_json::Value| serde_json::json!([{"role": "user", "content": [part]}]);
         let err = chat_image_data(
             &with(serde_json::json!(
-                {"type": "image_url", "image_url": {"url": "https://x.example/y.png"}}
+                {"type": "image_url", "image_url": {"url": "file:///x.example/y.png"}}
             )),
             ImageRoles::User,
         )
@@ -3196,9 +3256,9 @@ mod tests {
         assert!(err.contains("unsupported image source"), "{err}");
 
         // Other schemes and mimes are the same rejection; only inline PNG/JPEG
-        // survives.
+        // and http(s) survive.
         for url in [
-            "http://x/y.png",
+            "ftp://x/y.png",
             "file:///tmp/y.png",
             "data:image/gif;base64,R0lGOD",
             "data:image/png;charset=utf8,R0lGOD",
@@ -3628,7 +3688,7 @@ mod tests {
             assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         };
         rejected(&state, with("file:///tmp/never-read.png", 1));
-        rejected(&state, with("https://example.com/never-fetch.png", 1));
+        rejected(&state, with("ftp://example.com/never-fetch.png", 1));
         rejected(&state, with("data:image/gif;base64,R0lGOD", 1));
         rejected(&state, with(PNG_1X1, MAX_ITEMS_PER_REQUEST + 1));
         state.server_args = server_args();
