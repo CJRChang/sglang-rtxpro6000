@@ -22,9 +22,10 @@
 //! There is no response store, so the sequence is complete on return: `store`
 //! must read as false, and every option that only means something with a
 //! store (`previous_response_id`, `background`, `truncation: "auto"`,
-//! `include`, `prompt`) is refused with a 400 rather than ignored — as is any
-//! parameter this layer does not implement, so a request can never quietly
-//! mean something other than what it said. `GET /v1/responses/{id}` and
+//! `prompt`) is refused with a 400. As in the Python route, Codex may send
+//! `client_metadata` and ask to include `reasoning.encrypted_content`. Neither
+//! affects the model request or adds anything to the response. The server has
+//! no encrypted reasoning to return. `GET /v1/responses/{id}` and
 //! `POST /v1/responses/{id}/cancel` therefore do not exist here. Two places
 //! follow the client library rather than the local model: `reasoning.effort`
 //! stays effective on the model request for every value this build accepts but
@@ -46,8 +47,8 @@
 //! `parallel_tool_calls`, replayed `function_call` / `custom_tool_call` and their
 //! outputs, and unary or streamed text / reasoning / function-call /
 //! custom-tool-input output with usage — with the scheduler's own termination as
-//! `completed` / `incomplete` / `failed`. Not implemented (all refused by name,
-//! never ignored): media content, `include`, logprobs, hosted tools
+//! `completed` / `incomplete` / `failed`. The route refuses media content,
+//! other `include` values, logprobs, hosted tools
 //! (`web_search`, …), an inline `additional_tools` inventory, and multiple
 //! outputs.
 
@@ -93,10 +94,11 @@ pub(super) fn routes() -> Router<Arc<AppState>> {
     Router::new().route("/v1/responses", post(create_response))
 }
 
-/// Every Responses parameter this route reads. Anything else is a 400 (see the
-/// module docs): an ignored parameter is a silently changed request.
-const SUPPORTED: [&str; 25] = [
+/// Accept Codex's `client_metadata` without forwarding it to chat or copying
+/// it into the response. The regular `metadata` field is echoed as usual.
+const SUPPORTED: [&str; 26] = [
     "background",
+    "client_metadata",
     "include",
     "input",
     "instructions",
@@ -447,15 +449,16 @@ fn plan(state: &AppState, request: &Value) -> Result<Plan, Failure> {
     }
     match request.get("include") {
         None | Some(Value::Null) => {}
-        Some(Value::Array(extra)) if extra.is_empty() => {}
         Some(Value::Array(extra)) => {
-            return Err(Failure::bad(
-                format!(
-                    "include is not supported by the stateless route: {:?}",
-                    extra.iter().filter_map(Value::as_str).collect::<Vec<_>>()
-                ),
-                Some("include"),
-            ));
+            if extra
+                .iter()
+                .any(|item| item != "reasoning.encrypted_content")
+            {
+                return Err(Failure::bad(
+                    "only reasoning.encrypted_content is accepted in include",
+                    Some("include"),
+                ));
+            }
         }
         Some(_) => {
             return Err(Failure::bad(
