@@ -54,8 +54,9 @@ impl Default for RustServerServerArgs {
 /// The launch API key, carried privately from Python to the HTTP gate.
 ///
 /// Deliberately NOT a [`ServerArgs`] field: that struct is a `#[pyclass]` whose
-/// fields are readable from Python and are the config dump `/server_info` is
-/// shaped out of, so a secret there is a secret on the wire. It is also not
+/// launch policy fields are readable from Python (the two media fields, so a
+/// test can assert the handoff) and is what `/server_info` is shaped out of, so
+/// a secret there is a secret on the wire. It is also not
 /// `Serialize`, and its `Debug` prints only presence, so a `{:?}` of any config
 /// holding one stays publishable; the value itself only goes to the comparison
 /// in the request gate.
@@ -192,6 +193,25 @@ pub struct ServerArgs {
     /// the scheduler simply won't produce them, so the request would 200 with the
     /// field silently missing.
     pub enable_return_hidden_states: bool,
+    /// `--allowed-media-domains`, normalized by Python's
+    /// `configure_media_url_security` during `server_args` resolution and
+    /// re-normalized (and re-validated) by [`Self::configure_media_url_policy`].
+    /// Empty allows every domain. Read by `sglang_mm::common::fetch`, the one
+    /// remote-media downloader shared by every source form (image, video, audio,
+    /// cache) — see `api_server::prefetch` for the request path. `get`: the
+    /// handoff is assertable from Python (`test_rust_server_media_policy`);
+    /// `/server_info` is an explicit allowlist (see
+    /// `api_server::common::shape_server_info`), so neither value reaches the
+    /// wire unless a future response shape opts one in.
+    #[pyo3(get)]
+    pub allowed_media_domains: Vec<String>,
+    /// `--media-url-max-file-size-mb`, in MiB: the per-file cap for one
+    /// client-supplied remote download, enforced while streaming. `0` disables
+    /// it (the overall `MAX_FETCH_BYTES` request budget and the caller's shared
+    /// [`sglang_mm::common::fetch::ByteBudget`] still bound the transfer).
+    /// Python's default — and this struct's — is 64. `get`: as above.
+    #[pyo3(get)]
+    pub media_url_max_file_size_mb: i64,
     /// `--enable-cache-report`. Gates the cache hit in `usage`, exactly as Python's
     /// `UsageProcessor._details_if_cached` does: the scheduler counted the cached
     /// prompt tokens either way (they ride the egress frame regardless), but
@@ -237,6 +257,8 @@ impl ServerArgs {
         allow_auto_truncate,
         enable_return_hidden_states,
         enable_cache_report,
+        allowed_media_domains,
+        media_url_max_file_size_mb,
         num_reserved_tokens,
         version,
         max_total_num_tokens,
@@ -269,6 +291,8 @@ impl ServerArgs {
         allow_auto_truncate: bool,
         enable_return_hidden_states: bool,
         enable_cache_report: bool,
+        allowed_media_domains: Vec<String>,
+        media_url_max_file_size_mb: i64,
         num_reserved_tokens: u64,
         version: String,
         max_total_num_tokens: u64,
@@ -299,6 +323,8 @@ impl ServerArgs {
             allow_auto_truncate,
             enable_return_hidden_states,
             enable_cache_report,
+            allowed_media_domains,
+            media_url_max_file_size_mb,
             num_reserved_tokens,
             version,
             max_total_num_tokens,
@@ -337,6 +363,10 @@ impl Default for ServerArgs {
             allow_auto_truncate: false,
             enable_return_hidden_states: false,
             enable_cache_report: false,
+            // Python's no-flag configuration: any domain, 64 MiB per download.
+            allowed_media_domains: Vec::new(),
+            media_url_max_file_size_mb:
+                sglang_mm::common::fetch::DEFAULT_MEDIA_URL_MAX_FILE_SIZE_MB,
             num_reserved_tokens: 0,
             version: String::new(),
             max_total_num_tokens: 0,
@@ -625,7 +655,26 @@ impl ServerArgs {
         if self.served_model_name.is_empty() {
             return Err("empty 'served_model_name' in server_args".into());
         }
+        // The media URL policy is launch configuration, and publishing it is
+        // part of validating the launch: an entry Python would have rejected
+        // (or a negative cap that an older Python could have handed over) fails
+        // the boot instead of silently widening what a request can fetch.
+        // Idempotent, so the standalone `build_app` in a router test and a real
+        // `Server` boot can both call it.
+        self.configure_media_url_policy()?;
         Ok(())
+    }
+
+    /// Publish this launch's remote-media policy into
+    /// `sglang_mm::common::fetch` — the process-wide state every media loader
+    /// reads, mirroring Python's `configure_media_url_security` (which ran on
+    /// the same `server_args` fields during resolution).
+    pub fn configure_media_url_policy(&self) -> Result<(), String> {
+        sglang_mm::common::fetch::configure_media_url_policy(
+            &self.allowed_media_domains,
+            self.media_url_max_file_size_mb,
+        )
+        .map(|_| ())
     }
 
     /// The one launch combination the API key cannot coexist with: a prefill
@@ -767,6 +816,60 @@ mod tests {
         // Decode registers nothing, so a keyed decode node is fine.
         sa.disaggregation_mode = DisaggregationMode::Decode;
         assert!(sa.validate_api_key(&key).is_ok());
+    }
+
+    /// The launch handoff's media fields default to Python's: no allowlist, a
+    /// 64 MiB per-file cap (`media_url_max_file_size_mb = 64`), so a standalone
+    /// boot enforces the same policy as `server_args` with no flags.
+    #[test]
+    fn media_policy_defaults_match_python() {
+        let sa = ServerArgs::default();
+        assert!(sa.allowed_media_domains.is_empty());
+        assert_eq!(sa.media_url_max_file_size_mb, 64);
+        // A negative cap is a boot failure, not a silently-disabled one.
+        let neg = ServerArgs {
+            served_model_name: "m".into(),
+            media_url_max_file_size_mb: -1,
+            ..Default::default()
+        };
+        assert!(neg.validate().unwrap_err().contains("non-negative"));
+        // So is an allowlist entry that is not a bare hostname (paranoia at the
+        // boundary: current Python normalizes before it gets here).
+        let junk = ServerArgs {
+            served_model_name: "m".into(),
+            allowed_media_domains: vec!["https://cdn.example/x".into()],
+            ..Default::default()
+        };
+        assert!(junk.validate().unwrap_err().contains("hostname"));
+    }
+
+    /// The handoff publishes what it carries: `0` reaches the downloader as
+    /// "no per-file cap", not as the 64 MiB default the CLI would have supplied.
+    /// The process policy is global and other tests here fetch concurrently, so
+    /// this publishes only a *wider* policy (no allowlist, no cap) — an
+    /// allowlist's carriage is pinned by `test_rust_server_media_policy` on the
+    /// Python side and by the normalization tests in `sglang_mm::common::fetch`.
+    #[test]
+    fn validate_publishes_the_media_policy_verbatim() {
+        use sglang_mm::common::fetch::media_policy;
+        let off = ServerArgs {
+            served_model_name: "m".into(),
+            media_url_max_file_size_mb: 0,
+            ..Default::default()
+        };
+        off.validate().unwrap();
+        assert_eq!(media_policy().max_file_size_bytes, 0);
+
+        // Back to the no-flag configuration for the rest of the suite.
+        let unset = ServerArgs {
+            served_model_name: "m".into(),
+            ..Default::default()
+        };
+        unset.validate().unwrap();
+        assert_eq!(
+            media_policy(),
+            sglang_mm::common::fetch::MediaPolicy::default()
+        );
     }
 
     /// `--log-level-http` overrides `--log-level` for the access log; unset or
