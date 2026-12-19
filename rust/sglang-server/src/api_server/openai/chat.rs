@@ -1060,6 +1060,40 @@ pub(in crate::api_server) fn chat_tools(
     })
 }
 
+/// Python's `normalize_tool_content` (`serving_chat.py`), applied to the same
+/// serialized history: a tool result sent as a list of pure text parts reaches
+/// the template as one plain string joined by a single space. The shared
+/// renderer flattens text-only arrays too, but with a newline, so the join has
+/// to happen here — Chat's Jinja context only, tool role only, exactly as
+/// Python. A string stays a string, a list holding a non-text part stays a
+/// list (some templates iterate it), and every other role is untouched.
+/// A text part's `text` is required by the request type, so an all-text list
+/// always flattens; Python's `" ".join([])` on the empty list is `""`.
+fn flatten_tool_content(message: &mut Value) {
+    let Some(parts) = message
+        .get("content")
+        .and_then(Value::as_array)
+        .map(|parts| {
+            parts
+                .iter()
+                .map(|part| {
+                    (part.get("type").and_then(Value::as_str) == Some("text")).then(|| {
+                        part.get("text")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned()
+                    })
+                })
+                .collect::<Option<Vec<String>>>()
+        })
+    else {
+        return;
+    };
+    if let Some(texts) = parts {
+        message["content"] = Value::String(texts.join(" "));
+    }
+}
+
 /// Python's `normalize_assistant_tool_call_arguments` (strict — the mode
 /// `_apply_jinja_template` runs for non-`kimi_k3` encodings), applied to the
 /// serialized history: an assistant tool call's `function.arguments` must be
@@ -1072,6 +1106,7 @@ pub(in crate::api_server) fn chat_tools(
 /// non-string value passes through untouched, as in Python. `typed_messages`
 /// deliberately keeps the unnormalized typed view — only the Jinja context
 /// carries the corrected history (legacy templates render no tool history).
+/// Tool results carry [`flatten_tool_content`] on the way through.
 fn normalized_chat_messages(request: &CreateChatCompletionRequest) -> Result<Value, String> {
     let mut messages = serde_json::to_value(&request.messages)
         .map_err(|error| format!("failed to serialize request messages: {error}"))?;
@@ -1079,7 +1114,12 @@ fn normalized_chat_messages(request: &CreateChatCompletionRequest) -> Result<Val
         return Ok(messages);
     };
     for message in rows {
-        if message.get("role").and_then(Value::as_str) != Some("assistant") {
+        let role = message.get("role").and_then(Value::as_str);
+        if role == Some("tool") {
+            flatten_tool_content(message);
+            continue;
+        }
+        if role != Some("assistant") {
             continue;
         }
         // Python ignores non-list `tool_calls` and non-object `function`s.
@@ -6073,5 +6113,102 @@ Hello.<|im_end|>
             arguments_of(history(serde_json::json!({"a": 1})).unwrap()),
             serde_json::json!({"a": 1})
         );
+    }
+
+    /// A tool result sent as two text parts must render the paired tool-use /
+    /// tool-response exchange byte-for-byte like the single string Python
+    /// flattens it to — one joining space, the parts' own whitespace intact —
+    /// rather than the newline the shared renderer's text-only flatten uses.
+    #[test]
+    fn froggeric_multipart_tool_result_joins_with_one_space() {
+        let body = |content: Value| {
+            serde_json::json!({
+                "model": "test",
+                "messages": [
+                    {"role": "user", "content": "Two fragments?"},
+                    {"role": "assistant", "content": "Computing.", "tool_calls": [{
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {"name": "calc", "arguments": "{\"a\": 1}"}
+                    }]},
+                    {"role": "tool", "content": content, "tool_call_id": "call_1"}
+                ]
+            })
+        };
+        let multipart = froggeric_render(
+            body(serde_json::json!([
+                {"type": "text", "text": "Alpha "},
+                {"type": "text", "text": " Beta"}
+            ])),
+            None,
+        );
+        assert!(multipart.contains("Alpha   Beta\n"), "{multipart}");
+        assert_eq!(
+            multipart,
+            froggeric_render(body(serde_json::json!("Alpha   Beta")), None)
+        );
+    }
+
+    /// The same rule from [`normalized_chat_messages`]'s side, with the
+    /// controls: ordinary string content untouched, a non-tool role's all-text
+    /// list untouched (Python rewrites the tool role alone), a tool list
+    /// holding a media part kept as a list, `tool_call_id` preserved.
+    #[test]
+    fn only_pure_text_tool_parts_are_joined() {
+        let message = |role: &str, content: Value| {
+            let request: CreateChatCompletionRequest = serde_json::from_value(serde_json::json!({
+                "model": "test",
+                "messages": [{"role": role, "content": content, "tool_call_id": "call_1"}]
+            }))
+            .unwrap();
+            normalized_chat_messages(&request).unwrap()[0].clone()
+        };
+        let parts = serde_json::json!([
+            {"type": "text", "text": "a"},
+            {"type": "text", "text": "b"}
+        ]);
+        assert_eq!(
+            message("tool", parts.clone())["content"],
+            serde_json::json!("a b")
+        );
+        assert_eq!(
+            message("tool", serde_json::json!([]))["content"],
+            serde_json::json!("")
+        );
+        assert_eq!(
+            message("tool", serde_json::json!("a b"))["content"],
+            serde_json::json!("a b")
+        );
+        assert_eq!(
+            message("user", parts.clone())["content"],
+            parts,
+            "untouched"
+        );
+        assert!(
+            serde_json::from_value::<CreateChatCompletionRequest>(serde_json::json!({
+                "model": "test",
+                "messages": [{
+                    "role": "tool",
+                    "tool_call_id": "c",
+                    "content": [{"name": "func", "output": "result"}]
+                }]
+            }))
+            .is_err(),
+            "an untyped tool part is a request-type 400, as on base"
+        );
+        let mixed = serde_json::json!([
+            {"type": "text", "text": "a"},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAA"}}
+        ]);
+        let tool = message("tool", mixed);
+        let Value::Array(kept) = &tool["content"] else {
+            panic!(
+                "a mixed tool list must reach the template as a list: {}",
+                tool["content"]
+            );
+        };
+        assert_eq!(kept.len(), 2);
+        assert_eq!(kept[1]["type"], serde_json::json!("image_url"));
+        assert_eq!(tool["tool_call_id"], serde_json::json!("call_1"));
     }
 }
