@@ -393,3 +393,169 @@ async fn streaming_submit_failure_answers_inside_the_stream() {
     assert_eq!(frame["error"]["code"], 503);
     assert!(text.contains("[DONE]"));
 }
+
+#[tokio::test]
+async fn fenced_qwen_example_stays_literal_across_http_routes() {
+    use crate::api_server::app::build_app;
+    use crate::message::config::ApiKey;
+    use serde_json::Value;
+
+    let pieces = [
+        "Example:\n`",
+        "``xml\n<tool_",
+        "call>\n<function=get_weather><parameter=city>Paris</parameter></function>\n</tool_call>\n``",
+        "`",
+    ];
+    let example = pieces.concat();
+    let messages = json!([{"role": "user", "content": "Show a weather tool example."}]);
+    let schema = json!({"type": "object", "properties": {"city": {"type": "string"}}});
+    let cases = [
+        (
+            "/v1/chat/completions",
+            json!({"messages": messages, "tools": [{"type": "function", "function": {
+                "name": "get_weather", "parameters": schema
+            }}]}),
+        ),
+        (
+            "/v1/responses",
+            json!({"input": messages, "tools": [{"type": "function", "name": "get_weather",
+                "parameters": schema
+            }]}),
+        ),
+        (
+            "/v1/messages",
+            json!({"messages": messages, "max_tokens": 64, "tools": [{"name": "get_weather",
+                "input_schema": schema
+            }]}),
+        ),
+    ];
+
+    for (path, request) in cases {
+        for streaming in [false, true] {
+            let (senders, mock) = mock_scheduler();
+            let mut state = app_state(senders);
+            let inner = Arc::get_mut(&mut state).unwrap();
+            inner.chat_formatter = Some(chatml_formatter());
+            Arc::get_mut(&mut inner.server_args)
+                .unwrap()
+                .tool_call_parser = Some("qwen3_coder".into());
+            let mut body = request.clone();
+            body["model"] = json!("model");
+            body["stream"] = json!(streaming);
+            let unary_text = example.clone();
+            tokio::spawn(async move {
+                let (rid, sink, _) = take_generate(&mock).await;
+                if streaming {
+                    for text in pieces {
+                        sink.try_send(chunk(rid.as_str(), text, false)).unwrap();
+                    }
+                    sink.try_send(chunk(rid.as_str(), "", true)).unwrap();
+                } else {
+                    sink.try_send(chunk(rid.as_str(), &unary_text, true))
+                        .unwrap();
+                }
+            });
+            // The listener supplies the peer address used by the access log.
+            let peer = std::net::SocketAddr::from(([127, 0, 0, 1], 1));
+            let app = build_app(state, None, ApiKey::new(None))
+                .layer(axum::Extension(axum::extract::ConnectInfo(peer)));
+            let response = post_json(app, path, body).await;
+            if response.status() != StatusCode::OK {
+                let status = response.status();
+                let error = axum::body::to_bytes(response.into_body(), 64 * 1024)
+                    .await
+                    .unwrap();
+                panic!(
+                    "{path}, stream={streaming}: {status} {}",
+                    String::from_utf8_lossy(&error)
+                );
+            }
+
+            if !streaming {
+                let value = body_json(response).await;
+                let text = match path {
+                    "/v1/chat/completions" => {
+                        let choice = &value["choices"][0];
+                        assert_eq!(choice["finish_reason"], "stop");
+                        assert!(choice["message"]["tool_calls"].is_null());
+                        &choice["message"]["content"]
+                    }
+                    "/v1/responses" => {
+                        assert_eq!(value["status"], "completed");
+                        assert_eq!(value["output"].as_array().unwrap().len(), 1);
+                        assert_eq!(value["output"][0]["type"], "message");
+                        &value["output"][0]["content"][0]["text"]
+                    }
+                    _ => {
+                        assert_eq!(value["stop_reason"], "end_turn");
+                        assert_eq!(value["content"].as_array().unwrap().len(), 1);
+                        assert_eq!(value["content"][0]["type"], "text");
+                        &value["content"][0]["text"]
+                    }
+                };
+                assert_eq!(text.as_str(), Some(example.as_str()), "{path} unary");
+                continue;
+            }
+
+            let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+                .await
+                .unwrap();
+            let wire = std::str::from_utf8(&bytes).unwrap();
+            let events: Vec<Value> = wire
+                .lines()
+                .filter_map(|line| line.strip_prefix("data: "))
+                .filter(|data| *data != "[DONE]")
+                .map(|data| serde_json::from_str(data).unwrap())
+                .collect();
+            let terminal = events.last().unwrap();
+            let text: String = match path {
+                "/v1/chat/completions" => {
+                    assert!(wire.trim_end().ends_with("data: [DONE]"));
+                    assert_eq!(terminal["choices"][0]["finish_reason"], "stop");
+                    events
+                        .iter()
+                        .filter_map(|event| {
+                            let delta = &event["choices"][0]["delta"];
+                            assert!(delta["tool_calls"].is_null(), "{event}");
+                            delta["content"].as_str()
+                        })
+                        .collect()
+                }
+                "/v1/responses" => {
+                    assert_eq!(terminal["type"], "response.completed");
+                    assert_eq!(terminal["response"]["status"], "completed");
+                    events
+                        .iter()
+                        .filter_map(|event| {
+                            let kind = event["type"].as_str().unwrap();
+                            assert!(
+                                !kind.starts_with("response.function_call_arguments."),
+                                "{event}"
+                            );
+                            assert_ne!(event["item"]["type"], "function_call");
+                            (kind == "response.output_text.delta")
+                                .then(|| event["delta"].as_str().unwrap())
+                        })
+                        .collect()
+                }
+                _ => {
+                    assert_eq!(terminal["type"], "message_stop");
+                    let finish = events
+                        .iter()
+                        .find(|event| event["type"] == "message_delta")
+                        .unwrap();
+                    assert_eq!(finish["delta"]["stop_reason"], "end_turn");
+                    events
+                        .iter()
+                        .filter_map(|event| {
+                            assert_ne!(event["content_block"]["type"], "tool_use");
+                            assert_ne!(event["delta"]["type"], "input_json_delta");
+                            event["delta"]["text"].as_str()
+                        })
+                        .collect()
+                }
+            };
+            assert_eq!(text, example, "{path} SSE");
+        }
+    }
+}

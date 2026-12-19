@@ -31,14 +31,13 @@ use dynamo_parsers::{
     ToolChoice as DynamoToolChoice, ToolDefinition, TriggeredTagsConfig,
     try_tool_call_parse_aggregate_finalize,
 };
-use dynamo_protocols::types::CreateChatCompletionStreamResponse;
 use dynamo_protocols::types::{
-    ChatCompletionMessageContent, ChatCompletionMessageToolCall,
+    ChatChoiceStream, ChatCompletionMessageContent, ChatCompletionMessageToolCall,
     ChatCompletionMessageToolCallChunk, ChatCompletionStreamResponseDelta,
-    ChatCompletionToolChoiceOption, FinishReason as OpenAIFinishReason, FunctionCall, FunctionType,
-    Role,
+    ChatCompletionToolChoiceOption, CreateChatCompletionStreamResponse,
+    FinishReason as OpenAIFinishReason, FunctionCall, FunctionType, Role,
 };
-use futures::{Stream, StreamExt};
+use futures::{Stream, StreamExt, stream};
 
 use crate::message::response::ChunkEvent;
 use crate::message::sampling::SamplingParams;
@@ -231,13 +230,59 @@ where
         );
     let qwen = xml.is_some();
     let mut inputs = Default::default();
-    let stream = stream.map(move |mut item| {
-        if let (Some(tools), Some(data)) = (&xml, &mut item.data) {
+    let stream = stream.flat_map(move |mut item| {
+        let mut continuation = Vec::new();
+        if item.error.is_none()
+            && let (Some(tools), Some(data)) = (&xml, &mut item.data)
+        {
+            let mut following_choices = Vec::new();
             for choice in &mut data.choices {
-                qwen_xml::encode_choice(&mut inputs, choice, tools, forced);
+                let cuts = qwen_xml::encode_choice(&mut inputs, choice, tools, forced);
+                if let ([first, ..], Some(ChatCompletionMessageContent::Text(text))) =
+                    (cuts.as_slice(), &mut choice.delta.content)
+                {
+                    let first = *first;
+                    let tail = text.split_off(first);
+                    let mut start = 0;
+                    let finish = choice.finish_reason.take();
+                    for end in cuts
+                        .into_iter()
+                        .skip(1)
+                        .map(|end| end - first)
+                        .chain([tail.len()])
+                    {
+                        following_choices.push(ChatChoiceStream {
+                            index: choice.index,
+                            delta: chat_delta(Some(tail[start..end].to_owned()), None, None, None),
+                            finish_reason: if end == tail.len() { finish } else { None },
+                            logprobs: None,
+                        });
+                        start = end;
+                    }
+                }
+            }
+            // Annotations, usage and the other choice fields stay on the
+            // original frame. These follow-ups carry only text and its finish.
+            for choice in following_choices {
+                continuation.push(Annotated {
+                    data: Some(CreateChatCompletionStreamResponse {
+                        id: data.id.clone(),
+                        object: data.object.clone(),
+                        created: data.created,
+                        model: data.model.clone(),
+                        choices: vec![choice],
+                        usage: None,
+                        service_tier: data.service_tier.clone(),
+                        system_fingerprint: data.system_fingerprint.clone(),
+                    }),
+                    id: None,
+                    event: None,
+                    comment: None,
+                    error: None,
+                });
             }
         }
-        item
+        stream::iter(std::iter::once(item).chain(continuation))
     });
     jail::apply_tool_calling_jail(parser, choice, parser_tools, structural_tag, stream).map(
         move |mut item| {
@@ -276,9 +321,10 @@ pub(super) async fn parse_chat_tool_calls(
     }
     let encoded;
     let parser_tools;
-    let qwen = parser == "qwen3_coder" && tools.is_some();
-    let (input, tools) = if qwen && let Some(tools) = tools {
-        encoded = qwen_xml::Input::default().encode(&content, true, tools);
+    let mut qwen = qwen_xml::Input::default();
+    let is_qwen = parser == "qwen3_coder" && tools.is_some();
+    let (input, tools) = if is_qwen && let Some(tools) = tools {
+        encoded = qwen.encode(&content, true, tools);
         parser_tools = qwen_xml::parser_tools(tools);
         (encoded.as_str(), Some(parser_tools.as_slice()))
     } else {
@@ -289,10 +335,12 @@ pub(super) async fn parse_chat_tool_calls(
             if !parallel_tool_calls {
                 calls.truncate(1);
             }
-            let mut normal = normal.unwrap_or_default();
-            if qwen {
-                qwen_xml::restore_prose(&mut normal);
-            }
+            let normal = normal.unwrap_or_default();
+            let normal = if is_qwen {
+                qwen.restore_unary_prose(input, normal)
+            } else {
+                normal
+            };
             (
                 normal,
                 Some(
