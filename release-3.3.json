@@ -351,7 +351,46 @@
       "source": "d0a6793f592e44b72cd9636e4e031c1cec9c1a1e",
       "workflow": "https://github.com/jpezzulli/pennyroyal/actions/runs/50497154108",
       "build_tag": "ghcr.io/jpezzulli/sglang-rtxpro6000:build-d0a6793f592e44b72cd9636e4e031c1cec9c1a1e",
-      "verification": "pending"
+      "verification": "Hosted build and registry checks passed. The image passed CPU checks on the target host. GPU serving verification is pending.",
+      "index_digest": "sha256:0370ea985db615847e4c16eefe58a310435bb4fc26d0fa977d14c46f37b221e4",
+      "image": "ghcr.io/jpezzulli/sglang-rtxpro6000@sha256:0370ea985db615847e4c16eefe58a310435bb4fc26d0fa977d14c46f37b221e4",
+      "linux_amd64_manifest": "sha256:befa9a2ac3dccfb1d05c41e5cf465d03b22be0595716e1ffcfbc0369d4fd43e0",
+      "config_digest": "sha256:d73fc70e762c1b8dd9486bf28d44de64bed16853cfb8a15bbaf82c7c2befa8b0",
+      "compressed_layer_bytes": 8000269046,
+      "oci_source": "https://github.com/jpezzulli/pennyroyal",
+      "image_bytes": 16972223974,
+      "flashinfer_sm120_module_sha256": "0f77aea153b6be3d42e2d54d80f4c894abfdd22b3aa67ec97cc7db5b53c1c4db",
+      "python": "3.12.13",
+      "cuda_nvcc": "13.4.92",
+      "gcc": "15.3.1",
+      "image_parity_entries": 233,
+      "installed_distributions": 219,
+      "unexplained_package_differences": 0,
+      "flashinfer_sm120_aot": "0.7.5.post1",
+      "nixl_posix": "available",
+      "upstream_sglang": "0.5.19+gd0a6793f592e",
+      "banner": "Penny Royal 3.3.0 | source d0a6793f59",
+      "flashinfer_cache": "restored",
+      "hosted_workflow_seconds": 1354,
+      "flashinfer_install_check_seconds": 11,
+      "profile": "next",
+      "retired_profiles_rejected": [
+        "next-plain",
+        "27b",
+        "next-dflash2"
+      ],
+      "strict_thinking_launch_check": {
+        "topologies": [
+          "TP1",
+          "TP2"
+        ],
+        "policies": [
+          "fixed-w4",
+          "tiered",
+          "adaptive"
+        ],
+        "cases_passed": 6
+      }
     }
   },
   "pull_requests": [

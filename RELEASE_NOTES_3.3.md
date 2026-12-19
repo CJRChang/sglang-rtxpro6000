@@ -63,7 +63,7 @@ We weighted each native journal sample by its duration. The four- and seven-requ
 | 63,906 tokens | 16,176 | 4.07 s | Returned `READY` |
 | 489,921 tokens | 14,919 | 34.55 s | Recovered all three keys |
 
-The December 19 candidate image matched native GPU cache capacity and passed generation, dependent tool calls, vision, all three APIs and metrics checks. We tested one GPU with FP8 KV. [Results and qualification exceptions by revision](RESULTS.md#penny-royal-33)
+The December 19 candidate image from `98e7cc5be58` matched native GPU cache capacity and passed generation, dependent tool calls, vision, all three APIs and metrics checks. We tested one GPU with FP8 KV. [Results and qualification exceptions by revision](RESULTS.md#penny-royal-33)
 
 ## Where Flash-Next goes from here
 
