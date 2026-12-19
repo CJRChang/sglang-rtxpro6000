@@ -73,6 +73,22 @@ fn take_body_flag(body: &mut Value, name: &str) -> Option<bool> {
     }
 }
 
+/// Read a nullable sampling field before the typed request drops it.
+fn body_lax_float(body: &Value, name: &str) -> Result<Option<f64>, ()> {
+    match body.get(name).filter(|value| !value.is_null()) {
+        None => Ok(None),
+        Some(value) => value
+            .as_f64()
+            .or_else(|| {
+                value
+                    .as_str()
+                    .and_then(|text| text.trim().parse::<f64>().ok())
+            })
+            .map(Some)
+            .ok_or(()),
+    }
+}
+
 fn chat_integer(value: &Value) -> Option<i64> {
     value.as_i64().or_else(|| {
         value
@@ -262,6 +278,22 @@ async fn chat_completions(
             }
         },
     };
+    let request_min_p = match body_lax_float(&body, "min_p") {
+        Ok(value) => value,
+        Err(()) => {
+            return openai_error(StatusCode::BAD_REQUEST, "min_p must be a number", false);
+        }
+    };
+    let request_repetition_penalty = match body_lax_float(&body, "repetition_penalty") {
+        Ok(value) => value,
+        Err(()) => {
+            return openai_error(
+                StatusCode::BAD_REQUEST,
+                "repetition_penalty must be a number",
+                false,
+            );
+        }
+    };
     // The token-id echo flags come off the RAW body, for the same reason as
     // `chat_template_kwargs` above: the Dynamo request type has no such field, so
     // the typed parse below would drop it.
@@ -379,8 +411,17 @@ async fn chat_completions(
     let (reasoning_parser, require_reasoning) =
         reasoning_for_prompt(state.server_args.reasoning_parser.as_deref(), &prompt);
 
-    let defaults = SamplingDefaults::CHAT
-        .with_model_defaults(&state.server_args.model_config.default_sampling_params);
+    // Resolve these two model defaults only for Chat. Messages shares the CHAT
+    // constant and must retain its original values.
+    let model_defaults = &state.server_args.model_config.default_sampling_params;
+    let defaults = SamplingDefaults {
+        min_p: request_min_p.or(model_defaults.min_p).unwrap_or(0.0),
+        repetition_penalty: request_repetition_penalty
+            .or(model_defaults.repetition_penalty)
+            .unwrap_or(1.0),
+        ..SamplingDefaults::CHAT
+    }
+    .with_model_defaults(model_defaults);
     let sampling =
         match chat_sampling_params(&request, &defaults, request_top_k).and_then(|mut sampling| {
             generation_controls.apply(&mut sampling);
@@ -1505,6 +1546,14 @@ pub(in crate::api_server) struct SamplingDefaults {
     /// a Chat request that omits `top_k` inherits it instead of sampling the
     /// full vocabulary.
     top_k: Option<i64>,
+    /// The two float extensions the typed request cannot carry, already
+    /// resolved through the `get_param` chain — the Chat route replaces these
+    /// on a copy of its endpoint defaults at intake (request > generation
+    /// config > terminal). Routes that pass the constants untouched keep the
+    /// terminals, and `with_model_defaults` deliberately leaves both fields
+    /// alone so only Chat consumes a generation config for them.
+    min_p: f64,
+    repetition_penalty: f64,
     /// OpenAI terminal defaults for chat completions.
     fallback_temperature: f64,
     fallback_top_p: f64,
@@ -1512,20 +1561,27 @@ pub(in crate::api_server) struct SamplingDefaults {
 
 impl SamplingDefaults {
     /// `protocol.py` chat `_DEFAULT_SAMPLING_PARAMS`: temperature 1.0, top_p 1.0,
-    /// `top_k` -1 (handled by `SamplingParams::post_init`).
+    /// `top_k` -1 (handled by `SamplingParams::post_init`), min_p 0.0,
+    /// repetition_penalty 1.0.
     pub(in crate::api_server) const CHAT: SamplingDefaults = SamplingDefaults {
         temperature: None,
         top_p: None,
         top_k: None,
+        min_p: 0.0,
+        repetition_penalty: 1.0,
         fallback_temperature: 1.0,
         fallback_top_p: 1.0,
     };
     /// `protocol.py` responses `_DEFAULT_SAMPLING_PARAMS`: temperature 0.7,
-    /// top_p 1.0 — the terminal defaults `/v1/responses` falls back to.
+    /// top_p 1.0 — the terminal defaults `/v1/responses` falls back to (its
+    /// min_p / repetition_penalty terminals match chat's, and like
+    /// `SamplingParams::default()` they never moved).
     pub(super) const RESPONSES: SamplingDefaults = SamplingDefaults {
         temperature: None,
         top_p: None,
         top_k: None,
+        min_p: 0.0,
+        repetition_penalty: 1.0,
         fallback_temperature: 0.7,
         fallback_top_p: 1.0,
     };
@@ -1594,6 +1650,11 @@ pub(super) fn chat_sampling_params(
         top_k: request_top_k
             .or(defaults.top_k)
             .unwrap_or(crate::message::sampling::TOP_K_DISABLED),
+        // Already resolved at the caller's intake (see `SamplingDefaults`):
+        // Chat carries its chain's result, other endpoints the constants'
+        // terminals — the values `..Default::default()` used to hand out here.
+        min_p: defaults.min_p,
+        repetition_penalty: defaults.repetition_penalty,
         frequency_penalty: request.frequency_penalty.unwrap_or(0.0) as f64,
         presence_penalty: request.presence_penalty.unwrap_or(0.0) as f64,
         n: 1,
@@ -2444,15 +2505,26 @@ mod tests {
         body.as_object_mut()
             .unwrap()
             .extend(extra.as_object().unwrap().clone());
-        let (senders, mock) = mock_scheduler();
-        let app = routes().with_state(Arc::new(AppState {
-            senders,
-            response_buf: 8,
-            server_args: Arc::new(ServerArgs {
+        chat_turn_with_args(
+            body,
+            Arc::new(ServerArgs {
                 served_model_name: "model".into(),
                 tool_call_parser: parser.map(str::to_owned),
                 ..Default::default()
             }),
+        )
+        .await
+    }
+
+    async fn chat_turn_with_args(
+        body: Value,
+        args: Arc<ServerArgs>,
+    ) -> Result<super::GenerateRequest, axum::response::Response> {
+        let (senders, mock) = mock_scheduler();
+        let app = routes().with_state(Arc::new(AppState {
+            senders,
+            response_buf: 8,
+            server_args: args,
             chat_formatter: Some(chatml_formatter()),
             tokenizer: None,
             response_activity: Default::default(),
@@ -2891,6 +2963,166 @@ mod tests {
 
     /// How long a route test waits for the submission before calling a hang.
     const RECV_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+    /// A served model whose generation config sets the two fields (the real
+    /// `--sampling-defaults model` slice the route merges).
+    fn model_args(min_p: Option<f64>, repetition_penalty: Option<f64>) -> Arc<ServerArgs> {
+        Arc::new(ServerArgs {
+            served_model_name: "model".into(),
+            model_config: ModelConfig {
+                default_sampling_params: DefaultSamplingParams {
+                    min_p,
+                    repetition_penalty,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+    }
+
+    #[tokio::test]
+    async fn chat_route_restores_min_p_and_repetition_penalty_to_the_scheduler() {
+        let generate = chat_generation_request(
+            json!({
+                "min_p": 0.1,
+                "repetition_penalty": 1.12,
+                "temperature": 0.7,
+                "top_p": 0.9,
+                "top_k": 40,
+                "seed": 7,
+                "frequency_penalty": 0.5,
+                "presence_penalty": -0.5,
+            }),
+            None,
+        )
+        .await
+        .expect("the route submits the request");
+        let sampling = &generate.sampling_params;
+        assert!(
+            (sampling.min_p - 0.1).abs() < 1e-9,
+            "min_p: {}",
+            sampling.min_p
+        );
+        assert!(
+            (sampling.repetition_penalty - 1.12).abs() < 1e-9,
+            "repetition_penalty: {}",
+            sampling.repetition_penalty
+        );
+        assert!((sampling.temperature - 0.7).abs() < 1e-6);
+        assert!((sampling.top_p - 0.9).abs() < 1e-6);
+        assert_eq!(sampling.top_k, 40);
+        assert_eq!(sampling.sampling_seed, Some(7));
+        assert!((sampling.frequency_penalty - 0.5).abs() < 1e-6);
+        assert!((sampling.presence_penalty + 0.5).abs() < 1e-6);
+    }
+
+    #[tokio::test]
+    async fn chat_route_defaults_min_p_and_repetition_penalty_like_python() {
+        for body in [
+            json!({
+                "temperature": 0.0,
+            }),
+            json!({
+                "temperature": 0.0,
+                "min_p": null,
+                "repetition_penalty": null,
+            }),
+        ] {
+            let sampling = &chat_generation_request(body, None)
+                .await
+                .expect("omitted and null sampling fields submit")
+                .sampling_params;
+            assert_eq!(sampling.min_p, 0.0);
+            assert_eq!(sampling.repetition_penalty, 1.0);
+            assert_eq!(sampling.temperature, 1.0, "greedy keeps its mapping");
+            assert_eq!(sampling.top_k, 1, "greedy keeps its top_k");
+        }
+        let sampling = &chat_generation_request(
+            json!({
+                "min_p": "0.25",
+                "repetition_penalty": "2",
+            }),
+            None,
+        )
+        .await
+        .expect("numeric strings accept, as pydantic lax floats")
+        .sampling_params;
+        assert_eq!(sampling.min_p, 0.25);
+        assert_eq!(sampling.repetition_penalty, 2.0);
+    }
+
+    #[tokio::test]
+    async fn chat_route_inherits_model_defaults_for_min_p_and_repetition_penalty() {
+        for mut body in [
+            json!({
+                "model": "model",
+                "messages": [{"role": "user", "content": "hi"}],
+            }),
+            json!({
+                "model": "model",
+                "messages": [{"role": "user", "content": "hi"}],
+                "min_p": null,
+                "repetition_penalty": null,
+            }),
+        ] {
+            let sampling = &chat_turn_with_args(body.clone(), model_args(Some(0.15), Some(1.2)))
+                .await
+                .expect("the generation config's values submit")
+                .sampling_params;
+            assert_eq!(sampling.min_p, 0.15);
+            assert_eq!(sampling.repetition_penalty, 1.2);
+            body["min_p"] = json!(0.1);
+            body["repetition_penalty"] = json!(1.12);
+            let sampling = &chat_turn_with_args(body, model_args(Some(0.75), Some(1.9)))
+                .await
+                .expect("a request value beats the generation config")
+                .sampling_params;
+            assert!((sampling.min_p - 0.1).abs() < 1e-9);
+            assert!((sampling.repetition_penalty - 1.12).abs() < 1e-9);
+        }
+    }
+
+    #[tokio::test]
+    async fn chat_route_rejects_invalid_min_p_and_repetition_penalty() {
+        for (field, value, want) in [
+            ("min_p", Value::from(2.0), "min_p must be in [0, 1], got 2"),
+            (
+                "min_p",
+                Value::from(-0.1),
+                "min_p must be in [0, 1], got -0.1",
+            ),
+            (
+                "repetition_penalty",
+                Value::from(0.0),
+                "repetition_penalty must be in (0, 2], got 0",
+            ),
+            (
+                "repetition_penalty",
+                Value::from(2.5),
+                "repetition_penalty must be in (0, 2], got 2.5",
+            ),
+            ("min_p", Value::from(true), "min_p must be a number"),
+            (
+                "repetition_penalty",
+                Value::from("fast"),
+                "repetition_penalty must be a number",
+            ),
+            ("min_p", json!([0.5]), "min_p must be a number"),
+        ] {
+            let label = value.to_string();
+            let response = chat_generation_request(json!({(field): value}), None)
+                .await
+                .expect_err("an invalid value must not submit");
+            assert_eq!(
+                response.status(),
+                StatusCode::BAD_REQUEST,
+                "{field}: {label}"
+            );
+            let message = body_json(response).await["error"]["message"].to_string();
+            assert!(message.contains(want), "{field}: {message}");
+        }
+    }
 
     async fn assert_reasoning_header(
         path: &'static str,
