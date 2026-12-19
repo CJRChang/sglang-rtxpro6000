@@ -55,10 +55,10 @@ is copied out of the image and no image rebuild is needed.
 
 ## Get the launch files
 
-Use the launch files from the same release as the image. These commands download the Penny Royal 3.2.2 launcher and configuration templates. [Release notes](../../RELEASE_NOTES_3.2.2.md) · [Release record](../../release-3.2.2.json)
+Use the launch files from the same release as the image. These commands download the Penny Royal 3.3.0 launcher and configuration templates. [Release notes](../../RELEASE_NOTES_3.3.md) · [Release record](../../release-3.3.json)
 
 ```bash
-RELEASE_REF='pennyroyal-v3.2.2'
+RELEASE_REF='pennyroyal-v3.3.0'
 BASE="https://raw.githubusercontent.com/jpezzulli/pennyroyal/$RELEASE_REF/docker/pennyroyal/launch"
 mkdir -p pennyroyal/config
 cd pennyroyal
@@ -102,6 +102,11 @@ checks the mount and requires it to be writable by the running UID/GID. These
 caches do not use the NIXL disk tier.
 [Startup caching](../../CONFIGURATION.md#startup-caching)
 
+The qualified single-GPU FR-Spec launch serves medium reasoning effort over an
+FP8 KV cache with packed expert scales. Optional live metrics are off until you
+turn them on; the Prometheus `/metrics` endpoint is unchanged.
+[Grafana Live](../../configs/pennyroyal/GRAFANA-LIVE.md)
+
 <a id="profiles-and-checks"></a>
 
 | Profile | Startup file |
@@ -123,19 +128,26 @@ processing, expose that GPU too
 and select its **container-visible** `cuda:N` index. The sidecar is not part
 of the tensor-parallel inference pair.
 
-FR-Spec is on for `next` and off for `next-plain`. It narrows the
-draft vocabulary; the verify width is fixed by concurrency: block 8 for a
-single running request, block 4 for every batch of two or more, from the
-image's `configs/pennyroyal/adaptive-next.json` (the startup files select and
-hash that file through the image's `configs/pennyroyal/mtp-policy.sh`).
-Which policy that is, is one setting: `PENNY_MTP_POLICY` is `tiered` (the
-default, just described), `adaptive` (the v3.0.2 policy: block 4 or 8 at one
-request under the existing hold, block 4 at two or more) or `fixed-w4` (block 4
-at every concurrency, launched at steps 3 / 4 draft tokens). It is a line in the
-startup script's settings block, where the file states the rest of its settings:
+FR-Spec is on for `next` and off for `next-plain`. It narrows the draft
+vocabulary; the verify width follows the chosen policy. The single-GPU FR-Spec
+launch defaults to `fixed-w4`: block 4 at every concurrency, launched at steps
+3 / 4 draft tokens, from the image's
+`configs/pennyroyal/adaptive-next-fixed-w4.json`, at 7 requests and 36
+recurrent-state slots. The plain NEXTN and FR-Spec TP2 launches default to
+`tiered`: block 8 for a single running request and block 4 for every batch of
+two or more, from the image's `configs/pennyroyal/adaptive-next.json` (the startup files select and
+hash the chosen file through the image's
+`configs/pennyroyal/mtp-policy.sh`). Which policy that is, is one setting:
+`PENNY_MTP_POLICY` is `fixed-w4` (the single-GPU FR-Spec default, just
+described), `tiered` (the default on the plain NEXTN and FR-Spec TP2 launches)
+or `adaptive` (the v3.0.2 policy: block 4 or 8 at one request under the existing
+hold, block 4 at two or more). It is a line in the startup script's settings
+block, where the file states the rest of its settings. The default profile
+leaves that line blank on the single GPU, so the image selects fixed-W4; set the
+line there to choose another policy:
 
 ```bash
-PENNY_MTP_POLICY=fixed-w4        # in config/start-flash-next.sh
+PENNY_MTP_POLICY=tiered          # in config/start-flash-next-frspec.sh
 ```
 
 That is the one place a startup-script launch reads it, so `./configure-penny
@@ -152,38 +164,45 @@ and the width is routed the same way: block 6 for one running request, block
 draft tokens with FlashInfer's SM120 kernel
 (`--linear-attn-verify-backend flashinfer`, fixed in the startup file).
 
-Image preprocessing is shared between the tokenizer workers by two more lines in
-the same settings block: `PENNY_MM_PREPROCESS_CACHE_DIR`, a private directory
-inside the container (`/cache/<name>` or `/dev/shm/<name>` are writable with the
-mounts and `--shm-size` this launcher already uses), and
-`PENNY_MM_PREPROCESS_CACHE_SIZE_MB`, its budget in MiB. Both are blank in the
-shipped files, which is no shared cache and no change to the launch. A budget
-alone is still the per-worker cache the workers already had, `0` turns that cache
-off, and a directory needs a positive budget. The directory keeps the budget its
-index recorded, so a changed budget needs a fresh directory. A `--container` save
-writes your pair into these two lines; the Compose path, which has no startup
-file, forwards them from `.env` instead. The settings above belong to your file; the
-helper that turns them into flags comes from the image you start, so a retained
-older pin launches unchanged while both lines stay blank, and refuses a cache
-requested there by name instead of ignoring it.
+The maintained launch serves the model through the Rust HTTP frontend. Its
+native chat route takes images as inline `data:image/png` or `data:image/jpeg`
+base64 parts in user messages and rejects video, audio, file parts and remote
+image URLs; it never fetches one. The frontend's own preprocessing cache is
+separate and off by default.
+
+The two more lines in the same settings block, `PENNY_MM_PREPROCESS_CACHE_DIR`
+and `PENNY_MM_PREPROCESS_CACHE_SIZE_MB`, belong to the image preprocessing path
+rather than that media handling. The first is a private directory inside the
+container (`/cache/<name>` or `/dev/shm/<name>` are writable with the
+mounts and `--shm-size` this launcher already uses), the second its budget in
+MiB. Both are blank in the shipped files, which is no shared cache and no change
+to the launch. A budget alone is still the per-worker cache the workers already
+had, `0` turns that cache off, and a directory needs a positive budget. The
+directory keeps the budget its index recorded, so a changed budget needs a fresh
+directory. A `--container` save writes your pair into these two lines; the
+Compose path, which has no startup file, forwards them from `.env` instead. The
+settings above belong to your file; the helper that turns them into flags comes
+from the image you start, so a retained older pin launches unchanged while both
+lines stay blank, and refuses a cache requested there by name instead of
+ignoring it.
 
 ## Start and verify
 
-Start the 3.2.2 image from your launch folder. The default Flash-Next FR-Spec
+Start the 3.3.0 image from your launch folder. The default Flash-Next FR-Spec
 recipe needs only the target checkpoint.
 
 ```bash
-IMAGE='ghcr.io/jpezzulli/sglang-rtxpro6000:v3.2.2'
+IMAGE='ghcr.io/jpezzulli/sglang-rtxpro6000:v3.3.0'
 ./run.sh --image "$IMAGE"
 ```
 
 For Compose, set `PENNYROYAL_IMAGE` to the same reference.
 
-To pin the exact [tested image](../../release-3.2.2.json), use this full reference
+To pin the exact [tested image](../../release-3.3.json), use this full reference
 for `IMAGE` or `PENNYROYAL_IMAGE` in place of the version tag.
 
 ```text
-ghcr.io/jpezzulli/sglang-rtxpro6000@sha256:2854461ec0bcac5d319524d5222d2b552bc9cbfab7a2cacbf767fa780312ba0e
+ghcr.io/jpezzulli/sglang-rtxpro6000@sha256:03ebc6719194a22a38d25fa670844d0ac92331a4735704a45e8e091308b9d628
 ```
 
 The script runs `docker run` in the foreground and shows the server logs.
