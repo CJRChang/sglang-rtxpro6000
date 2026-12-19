@@ -1827,6 +1827,69 @@ async fn a_custom_tool_result_renders_into_the_follow_up_prompt() {
     assert_eq!(value["output"][0]["content"][0]["text"], "Patch applied.");
 }
 
+/// Codex sends standalone page context before a user turn. A saved thread can
+/// contain multiple such turns interleaved with genuine tool calls and results.
+#[test]
+fn codex_page_items_keep_their_order_and_do_not_rebind_tool_results() {
+    let input = json!([
+        {"type":"function_call_output", "namespace":"agent", "name":"codex_apps_open_page",
+         "id":"fco_open1", "output":"first page"},
+        {"type":"function_call_output", "namespace":"agent", "name":"codex_apps_selected_page_part_1_of_1",
+         "id":"fco_part1", "output":"first selection"},
+        {"role":"user", "content":"check the file"},
+        {"type":"function_call", "name":"shell", "call_id":"call_shell", "arguments":"{}"},
+        {"type":"function_call_output", "id":"fco_shell", "call_id":"call_shell", "output":"shell result"},
+        {"role":"assistant", "content":"checked"},
+        {"type":"function_call_output", "namespace":"agent", "name":"codex_apps_open_page",
+         "id":"fco_open2", "output":"second page"},
+        {"type":"function_call_output", "namespace":"agent", "name":"codex_apps_selected_page_part_2_of_3",
+         "id":"fco_part2", "output":"second selection"},
+        {"role":"user", "content":"follow-up"}
+    ]);
+    let turns = messages(json!({"input": input}));
+    assert_eq!(turns.len(), 9);
+    for (i, id, content) in [
+        (0, "fco_open1", "first page"),
+        (1, "fco_part1", "first selection"),
+        (4, "call_shell", "shell result"),
+        (6, "fco_open2", "second page"),
+        (7, "fco_part2", "second selection"),
+    ] {
+        assert_eq!(
+            turns[i],
+            json!({"role":"tool", "tool_call_id":id, "content":content})
+        );
+    }
+    assert_eq!(turns[3]["tool_calls"][0]["id"], "call_shell");
+    assert_eq!(turns[8]["content"], "follow-up");
+}
+
+#[test]
+fn standalone_codex_page_ids_are_not_a_general_call_id_fallback() {
+    let page = json!({"type":"function_call_output", "namespace":"agent",
+                      "name":"codex_apps_open_page", "id":"fco_page", "output":"context"});
+    let mut paired = page.clone();
+    paired["call_id"] = json!("call_original");
+    assert_eq!(
+        messages(json!({"input":[paired]}))[0]["tool_call_id"],
+        "call_original"
+    );
+    for (key, value) in [
+        ("type", json!("custom_tool_call_output")),
+        ("namespace", json!("other")),
+        ("name", json!("shell")),
+        ("name", json!("codex_apps_selected_page_part_2_of_1")),
+        ("name", json!("codex_apps_selected_page_part_1_of_x")),
+        ("id", json!("")),
+        ("call_id", json!("")),
+    ] {
+        let mut item = page.clone();
+        item[key] = value;
+        let error = chat_messages(&json!({"input":[item]}), &identities(&json!({}))).unwrap_err();
+        assert_eq!(error.param.as_deref(), Some("input"));
+    }
+}
+
 /// A replayed call whose `call_id` is absent, null or empty keeps the item's own
 /// `id` as the identity its output refers to (Python's `call_id or id`), and a
 /// real `call_id` still wins over an `id` that came along for the ride.

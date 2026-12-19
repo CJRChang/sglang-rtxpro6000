@@ -905,6 +905,7 @@ fn input_item(item: &Value, identities: &ToolIdentities) -> Result<Vec<Value>, F
                 .get("call_id")
                 .and_then(Value::as_str)
                 .filter(|id| !id.is_empty())
+                .or_else(|| codex_page_context_id(item))
                 .ok_or_else(|| {
                     Failure::bad("a tool call output item needs a call_id", Some("input"))
                 })?;
@@ -935,6 +936,28 @@ fn input_item(item: &Value, identities: &ToolIdentities) -> Result<Vec<Value>, F
             Some("input"),
         )),
     }
+}
+
+/// Codex attaches page context without an assistant call. Use its own item ID
+/// for the chat tool message so replay never borrows a neighboring call's ID.
+fn codex_page_context_id(item: &Map<String, Value>) -> Option<&str> {
+    if item.contains_key("call_id")
+        || item.get("type")? != "function_call_output"
+        || item.get("namespace")? != "agent"
+    {
+        return None;
+    }
+    let name = item.get("name")?.as_str()?;
+    if name != "codex_apps_open_page" {
+        let (part, total) = name
+            .strip_prefix("codex_apps_selected_page_part_")?
+            .split_once("_of_")?;
+        let part = part.parse::<u32>().ok()?;
+        if part == 0 || part > total.parse::<u32>().ok()? {
+            return None;
+        }
+    }
+    item.get("id")?.as_str().filter(|id| !id.is_empty())
 }
 
 /// A tool result flattened to the text a chat `tool` message carries (Python's
