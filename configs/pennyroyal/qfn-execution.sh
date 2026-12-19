@@ -17,10 +17,10 @@
 # report on #215, but that report is one recipe's launch at one fraction, so the
 # two-rank default is claimed by the call site that carries it: the FR-Spec
 # launchers pass their profile name and get the levers, the SM12x runner and the
-# 0.94 fraction together. Any other caller -- the plain NEXTN wrapper, and a
-# mounted startup file kept from before the promotion while the image under it
-# moves -- calls this with the topology alone and gets the policy that call has
-# carried since 3.2. The second argument is internal to these launchers: an
+# 0.94 fraction together. Any other caller -- a mounted startup file kept from
+# before the promotion while the image under it moves -- calls this with the
+# topology alone and gets the policy that call has carried since 3.2. The
+# second argument is internal to these launchers: an
 # unknown value opts out, never in. An operator's own exported value always wins,
 # in either direction, at any topology: each lever is independent and the runtime
 # reads all four on any topology. HC MIX2 needed a runtime exception rather than a
@@ -86,7 +86,7 @@ pennyroyal_frspec_moe_runner() {
 
 # The qualified TP1 FR-Spec launch defaults the fast startup it was qualified
 # on; every other call is its own launch unchanged. Only TP1: TP2 and above get
-# none, and the plain NEXTN launcher never calls this. Bulk expert placement
+# none, and no other launch path calls this. Bulk expert placement
 # ships in its page-cache mode -- the runtime's support matrix, RAM guard and
 # one-decline-line fallback stay its own -- and the early PLE read only for the
 # RAM table, because the NVMe overlay owns those bytes. The early read covers
@@ -139,8 +139,7 @@ pennyroyal_frspec_qualified_load() {
 # already hashed into the namespace and the pool is boot-time sizing rather than
 # persisted representation, so the change needs no cache identity change; the value
 # lands on the launch line of whichever copy you run, exactly as it did before, and
-# the server still refuses a value it cannot use. The plain NEXTN recipe is not a
-# caller and keeps its own measured 0.981.
+# the server still refuses a value it cannot use.
 pennyroyal_frspec_mem_fraction() {
   local tp_size="${1:-1}"
   local profile_fraction="${2:-}"
@@ -175,20 +174,28 @@ pennyroyal_frspec_tp1_defaults() {
   PENNY_MTP_POLICY="${PENNY_MTP_POLICY:-fixed-w4}"
 }
 
-# The tested internal group of the one launch this release is selected on:
-# TP1 with the packed SM12x runner and the fixed W4 policy, read from the
-# resolved values. Tiered or adaptive width, the default-scales runner and any
-# wider topology export none of the group and add no arguments. Each name is
-# defaulted only when unset or blank, so an explicit developer value -- the
-# sampler directory included -- reaches the runtime untouched; the sampler
-# default names the shipped resolution, not a path. --enable-strict-thinking
-# (which influences token filtering) and --enable-cache-report travel as one
-# array the entry points append to the launch line. None of these names is a
+# The launch-line arguments of the FR-Spec recipe, filled once for both its
+# entry points so neither route can carry a flag the other does not. The
+# thinking filter is required of this recipe at every supported combination:
+# --enable-strict-thinking is in the array unconditionally, so a launch that
+# takes the tested group off -- tiered or adaptive width, the default-scales
+# runner, a rank count wider than two -- still gets it, and gets it exactly once,
+# because every entry point appends this one array and nothing else adds it.
+# --enable-cache-report and the internal group below stay with the one launch
+# this release is selected on: TP1 with the packed SM12x runner and the fixed W4
+# policy, read from the resolved values. Tiered or adaptive width, the
+# default-scales runner and any wider topology export none of the group and add
+# no flag but the required one. Each name is defaulted only when unset or blank,
+# so an explicit developer value -- the sampler directory included -- reaches the
+# runtime untouched; the sampler default names the shipped resolution, not a
+# path. The array keeps its name because a startup file mounted from an earlier
+# release appends that name and no other: renaming it would drop the required
+# flag from that launch in silence rather than failing. None of these names is a
 # NIXL namespace field, and the helper runs before any argument, hash or cache
 # identity is derived.
 pennyroyal_frspec_tested_settings() {
   local tp_size="${1:-1}"
-  PENNY_FRSPEC_TESTED_ARGS=()
+  PENNY_FRSPEC_TESTED_ARGS=(--enable-strict-thinking)
   if [[ "$tp_size" == 1 && "${PENNY_MTP_POLICY:-}" == fixed-w4 &&
         "${PENNY_MOE_RUNNER_BACKEND:-}" == flashinfer_sm12x_nvfp4_penny ]]; then
     export SGLANG_PENNY_M16_BOTH="${SGLANG_PENNY_M16_BOTH:-1}"
@@ -201,13 +208,13 @@ pennyroyal_frspec_tested_settings() {
     export SGLANG_TRITON_PDL="${SGLANG_TRITON_PDL:-1}"
     export SGLANG_ADAPTIVE_TARGET_AUTOTUNE="${SGLANG_ADAPTIVE_TARGET_AUTOTUNE:-1}"
     export SGLANG_PENNY_W4_SAMPLER_DIR="${SGLANG_PENNY_W4_SAMPLER_DIR:-package}"
-    PENNY_FRSPEC_TESTED_ARGS=(--enable-strict-thinking --enable-cache-report)
+    PENNY_FRSPEC_TESTED_ARGS+=(--enable-cache-report)
   fi
 }
 
-# The serving path these recipes require, exported when this file is read rather
-# than by a caller: it is sourced only by the four maintained Flash-Next NEXTN
-# launch paths, so the native recipes, the image's own profiles and a mounted or
+# The serving path this recipe requires, exported when this file is read rather
+# than by a caller: it is sourced only by the maintained Flash-Next NEXTN
+# launch paths, so the native recipe, the image's own profile and a mounted or
 # generated startup file all take the Rust server, the Rust tree core and the
 # rendered-token reuse from one place. Assigned, never defaulted -- an ambient
 # value would be the fallback to the old HTTP server or the Python tree that these

@@ -51,8 +51,8 @@ esac
 # Accepted FlashInfer GDN fix: run the patched SM12x delta-rule prefill kernels
 # in FP16-accumulate MMA mode. This is the qualified default of the Flash-Next
 # profiles, exported before Python imports FlashInfer. Change it to 0 (or export
-# 0 before launch) to opt out; FlashInfer's own default stays off and the
-# 27B/DFlash2 recipe never sets it.
+# 0 before launch) to opt out; FlashInfer's own default stays off and no other
+# shipped recipe sets it.
 export FLASHINFER_GDN_FP16_ACCUM_MMA="${FLASHINFER_GDN_FP16_ACCUM_MMA:-1}"
 
 # The mode changes the GDN computation, so it is cache identity: the resolved
@@ -128,8 +128,9 @@ PAGE_SIZE=64
 # Select the qualified Flash-Next execution paths (TP-aware; see the helper). This
 # call site is the one the two-card report measured, so it names its profile: that
 # is what claims the TP2 SM12x runner, the four wide levers and the 0.94 fraction as
-# one set, and the plain NEXTN wrapper beside it passes nothing and keeps the policy
-# it always had.
+# one set. A call that names no profile -- the form a startup file kept from
+# before that promotion makes -- passes nothing and keeps the policy it always
+# had.
 pennyroyal_select_wide_verify "$TP_SIZE" frspec
 # An image only carries the launch code it was built with, and the helper here is the
 # image's. An image published before the expert-scale selector resolves that selection
@@ -152,10 +153,11 @@ if [[ "$penny_moe_runner_requested" == flashinfer_sm12x_nvfp4_penny &&
   exit 1
 fi
 pennyroyal_frspec_mem_fraction "$TP_SIZE"
-# The tested internal group and the two extra arguments of the one eligible
+# The thinking filter this recipe requires at every supported combination, plus
+# the tested internal group and its cache-report argument of the one eligible
 # selection (TP1, packed runner, fixed W4), decided after the selectors and
 # before the namespace fields and the launch line are built. Every other
-# selection exports nothing here and appends nothing below.
+# selection exports nothing here and appends the thinking filter alone.
 pennyroyal_frspec_tested_settings "$TP_SIZE"
 COMPUTE_DTYPE=bfloat16
 KV_DTYPE=fp8_e4m3
@@ -364,7 +366,8 @@ launch_args=(serve \
   --chat-template "$CHAT_TEMPLATE" --image-processor-backend "$IMAGE_PROCESSOR_BACKEND" \
   "${PENNY_MM_PREPROCESS_CACHE_ARGS[@]}" \
   --reasoning-parser qwen3 --tool-call-parser qwen3_coder \
-  # The thinking-filter and cache-report arguments of the tested selection only.
+  # The thinking filter this recipe always carries, and the cache-report
+  # argument of the tested selection only.
   "${PENNY_FRSPEC_TESTED_ARGS[@]}" \
   --enable-request-time-stats-logging --enable-metrics \
   --default-chat-template-kwargs "$DEFAULT_CHAT_TEMPLATE_KWARGS" \
