@@ -25,6 +25,17 @@ Single-GPU FR-Spec now defaults to **seven active requests**, 36 Mamba slots, a 
 
 **The KV cache still uses FP8 by default.** The model uses NVFP4 weights with losslessly packed expert scales. The separate [experimental NVFP4 KV option](docs/qsa-nvfp4-kv.md) is off by default.
 
+## Packed expert scales and decode speed
+
+In 3.2.1, [packing the expert scales](RESULTS.md#packed-expert-scales) gave us 17.75% more GPU cache at a cost of 3.5% in decode speed with one request and 2.3% with six. **In 3.3 we got that speed back and kept the packed scales.**
+
+| Mean decode throughput | 3.2.0, default scales | 3.2.1, packed | 3.3, packed |
+|---|---:|---:|---:|
+| One request | 217.58 tok/s | 210.05 tok/s | 218.48 tok/s |
+| Six requests, aggregate | 676.31 tok/s | 660.46 tok/s | 678.20 tok/s |
+
+Both 3.3 measurements came in just above 3.2.0. We measured one request on the final build and six on an earlier 3.3 build. [Native runs by revision](RESULTS.md#native-generation)
+
 ## Why we moved Prometheus collection into Rust
 
 On an early 3.3 build, a 490K-token prompt took **33.89 seconds** to process. When our benchmark polled `/metrics` four times a second, it took **49.98 seconds**. Collecting the numbers was competing with the scheduler for the Python interpreter.
