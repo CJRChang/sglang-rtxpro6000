@@ -18,10 +18,11 @@ use dynamo_parsers::tool_calling::jail::Annotated;
 use dynamo_parsers::{ToolChoice as DynamoToolChoice, ToolDefinition};
 use dynamo_protocols::types::{
     ChatChoice, ChatChoiceLogprobs, ChatChoiceStream, ChatCompletionMessageContent,
-    ChatCompletionRequestMessage, ChatCompletionResponseMessage, ChatCompletionTokenLogprob,
-    ChatCompletionToolChoiceOption, CreateChatCompletionRequest, CreateChatCompletionResponse,
-    CreateChatCompletionStreamResponse, FinishReason as OpenAIFinishReason, ReasoningEffort,
-    ResponseFormat, Role, ServiceTier as ChatServiceTier, Stop, TopLogprobs,
+    ChatCompletionRequestMessage, ChatCompletionResponseMessage, ChatCompletionStreamOptions,
+    ChatCompletionTokenLogprob, ChatCompletionToolChoiceOption, CreateChatCompletionRequest,
+    CreateChatCompletionResponse, CreateChatCompletionStreamResponse,
+    FinishReason as OpenAIFinishReason, ReasoningEffort, ResponseFormat, Role,
+    ServiceTier as ChatServiceTier, Stop, TopLogprobs,
 };
 use dynamo_renderer::{OAIChatLikeRequest, PromptInput, TextInput};
 use futures::StreamExt;
@@ -402,6 +403,9 @@ async fn chat_completions(
     // from whichever tenant's prefix the radix tree happened to hold.
     let cache_salt = body.get("cache_salt").cloned();
     let extra_key = body.get("extra_key").cloned();
+    // Normalize Python-compatible inputs before Dynamo checks required and duplicate fields.
+    default_stream_options(&mut body);
+    fold_assistant_reasoning_alias(&mut body);
     let request: CreateChatCompletionRequest = match serde_json::from_value(body) {
         Ok(request) => request,
         Err(error) => {
@@ -583,15 +587,10 @@ async fn chat_completions(
     let response_id = format!("chatcmpl-{}", uuid::Uuid::new_v4().simple());
     let created = unix_seconds_u32();
     let model = request.model;
-    let include_usage = request
-        .stream_options
-        .is_some_and(|options| options.include_usage)
-        || state.server_args.stream_response_default_include_usage;
-    // Python's `should_include_usage`: continuous snapshots are the request's own
-    // choice, never a consequence of `include_usage`.
-    let continuous_usage = request
-        .stream_options
-        .is_some_and(|options| options.continuous_usage_stats);
+    let (include_usage, continuous_usage) = should_include_usage(
+        request.stream_options,
+        state.server_args.stream_response_default_include_usage,
+    );
     let mut guard = AbortGuard::new_empty(state.senders.clone());
     let mut submitted = Vec::with_capacity(n);
     // Prompt-id cells, one per choice, in `submitted` order: the flags are
@@ -1320,6 +1319,73 @@ const RESERVED_TEMPLATE_KWARGS: &[&str] = &[
     "continue_final_message",
     "return_assistant_tokens_mask",
 ];
+
+/// The server default enables the final usage frame. Only the request can
+/// enable per-chunk snapshots, as in Python's `should_include_usage`.
+fn should_include_usage(
+    stream_options: Option<ChatCompletionStreamOptions>,
+    stream_response_default_include_usage: bool,
+) -> (bool, bool) {
+    match stream_options {
+        Some(options) => (
+            options.include_usage || stream_response_default_include_usage,
+            options.continuous_usage_stats,
+        ),
+        None => (stream_response_default_include_usage, false),
+    }
+}
+
+/// Dynamo requires `include_usage`. Python treats a missing or null flag
+/// as false. Leave malformed values for the typed parser to reject.
+fn default_stream_options(body: &mut Value) {
+    let Some(Value::Object(options)) = body.get_mut("stream_options") else {
+        return;
+    };
+    for toggle in ["include_usage", "continuous_usage_stats"] {
+        let flag = match options.get(toggle) {
+            None | Some(Value::Null) => Some(false),
+            // As in `take_body_flag`: `pydantic_bool` trims, Pydantic does not.
+            Some(Value::String(text)) if text.trim() != text.as_str() => None,
+            Some(value) => pydantic_bool(value),
+        };
+        if let Some(flag) = flag {
+            options.insert(toggle.to_string(), Value::Bool(flag));
+        }
+    }
+}
+
+/// Dynamo treats both spellings as one field and rejects duplicates.
+/// On replay, Python keeps even an empty `reasoning_content` string.
+/// Only a null canonical field can yield to a string alias.
+fn fold_assistant_reasoning_alias(body: &mut Value) {
+    let Some(Value::Array(messages)) = body.get_mut("messages") else {
+        return;
+    };
+    for message in messages {
+        let Some(fields) = message.as_object_mut() else {
+            continue;
+        };
+        let assistant = fields.get("role").is_some_and(|role| {
+            role.as_str()
+                .is_some_and(|role| role.eq_ignore_ascii_case("assistant"))
+        });
+        if !assistant
+            || !fields.contains_key("reasoning")
+            || !fields.contains_key("reasoning_content")
+        {
+            continue;
+        }
+        let canonical_is_null = fields
+            .get("reasoning_content")
+            .is_some_and(|value| value.is_null());
+        let alias_is_string = fields.get("reasoning").is_some_and(Value::is_string);
+        if canonical_is_null && alias_is_string {
+            fields.remove("reasoning_content");
+        } else {
+            fields.remove("reasoning");
+        }
+    }
+}
 
 /// The Anthropic-style `reasoning` dict handling from
 /// `protocol.normalize_reasoning_inputs`, applied to the raw body before the
@@ -2662,9 +2728,9 @@ mod tests {
     use super::{
         ImageRoles, SamplingDefaults, apply_reasoning_overrides, chat_event_stream,
         chat_image_data, chat_image_payload, chat_logprobs, chat_sampling_params,
-        chat_template_tool_declarations, merge_template_stops, normalized_chat_messages,
-        resolve_chat_template_kwargs, routes, take_body_flag, token_ids_stream_rejection,
-        unary_chat,
+        chat_template_tool_declarations, default_stream_options, fold_assistant_reasoning_alias,
+        merge_template_stops, normalized_chat_messages, resolve_chat_template_kwargs, routes,
+        should_include_usage, take_body_flag, token_ids_stream_rejection, unary_chat,
     };
     use crate::message::config::{ModelConfig, ServerArgs};
     use crate::message::request::RequestKind;
@@ -4469,6 +4535,201 @@ mod tests {
         assert_eq!(take_body_flag(&mut body, "number"), None);
         // Removed, not read: a second look sees the field absent.
         assert_eq!(take_body_flag(&mut body, "flag"), Some(false));
+    }
+
+    /// Apply the two input normalizers before the real typed request parser.
+    fn repaired(body: Value) -> CreateChatCompletionRequest {
+        try_repaired(body).expect("a request the typed parse takes")
+    }
+
+    fn try_repaired(body: Value) -> Result<CreateChatCompletionRequest, serde_json::Error> {
+        let mut body = body;
+        default_stream_options(&mut body);
+        fold_assistant_reasoning_alias(&mut body);
+        serde_json::from_value(body)
+    }
+
+    fn usage(body: Value, server_default: bool) -> (bool, bool) {
+        should_include_usage(repaired(body).stream_options, server_default)
+    }
+
+    #[test]
+    fn stream_options_takes_pythons_optional_bool_defaults() {
+        for (options, default, expected) in [
+            (json!({}), false, (false, false)),
+            (json!({}), true, (true, false)),
+            (
+                json!({"continuous_usage_stats": true}),
+                false,
+                (false, true),
+            ),
+            (json!({"include_usage": null}), true, (true, false)),
+            (
+                json!({"continuous_usage_stats": null}),
+                false,
+                (false, false),
+            ),
+            (json!({"include_usage": true}), false, (true, false)),
+            (json!({"include_usage": false}), true, (true, false)),
+            (
+                json!({"include_usage": true, "continuous_usage_stats": true}),
+                false,
+                (true, true),
+            ),
+            (
+                json!({"include_usage": "yes", "continuous_usage_stats": "OFF"}),
+                false,
+                (true, false),
+            ),
+            (json!({"include_usage": 1}), false, (true, false)),
+            // Unknown keys stay the ignorable extras they have always been.
+            (json!({"future_toggle": true}), true, (true, false)),
+        ] {
+            let body = json!({
+                "model": "test",
+                "messages": [{"role": "user", "content": "hi"}],
+                "stream_options": options,
+            });
+            assert_eq!(usage(body, default), expected, "{options}");
+        }
+
+        for sent in [Value::Null, json!({"include_usage": false})] {
+            let request = json!({
+                "model": "test",
+                "messages": [{"role": "user", "content": "hi"}],
+                "stream_options": sent,
+            });
+            assert_eq!(
+                should_include_usage(repaired(request).stream_options, true),
+                (true, false),
+                "{sent}"
+            );
+        }
+
+        for rejected in [
+            json!({"include_usage": "maybe"}),
+            json!({"include_usage": " padded"}),
+            json!({"include_usage": 2}),
+            json!({"continuous_usage_stats": 7}),
+            json!({"include_usage": []}),
+            json!("yes"),
+            json!(5),
+            json!([]),
+        ] {
+            let body = json!({
+                "model": "test",
+                "messages": [{"role": "user", "content": "hi"}],
+                "stream_options": rejected,
+            });
+            let mut body = body;
+            default_stream_options(&mut body);
+            assert!(
+                serde_json::from_value::<CreateChatCompletionRequest>(body).is_err(),
+                "{rejected} is still a 400"
+            );
+        }
+    }
+
+    #[test]
+    fn assistant_history_folds_one_reasoning_spelling_into_the_canonical_field() {
+        let history = |turn: Value| {
+            normalized_chat_messages(&repaired(json!({
+                "model": "test",
+                "messages": [turn]
+            })))
+            .unwrap()[0]
+                .clone()
+        };
+        assert_eq!(
+            history(
+                json!({"role": "assistant", "reasoning_content": "canon", "reasoning": "alias"})
+            ),
+            json!({"role": "assistant", "reasoning_content": "canon"})
+        );
+        assert_eq!(
+            history(json!({"role": "assistant", "reasoning_content": "", "reasoning": "alias"})),
+            json!({"role": "assistant", "reasoning_content": ""}),
+            "an explicit empty canonical is history, not an absent one"
+        );
+        assert_eq!(
+            history(json!({"role": "assistant", "reasoning_content": null, "reasoning": "alias"})),
+            json!({"role": "assistant", "reasoning_content": "alias"})
+        );
+        assert_eq!(
+            history(json!({
+                "role": "assistant",
+                "reasoning_content": null,
+                "reasoning": ["before", "after"]
+            })),
+            json!({"role": "assistant"}),
+            "a list alias is not a str, so Python ignores it and the turn has no history"
+        );
+        assert_eq!(
+            history(json!({
+                "role": "assistant",
+                "reasoning_content": null,
+                "reasoning": {"text": "not mine to replay"}
+            })),
+            json!({"role": "assistant"})
+        );
+        assert_eq!(
+            history(json!({"role": "assistant", "reasoning_content": null, "reasoning": 5})),
+            json!({"role": "assistant"})
+        );
+        assert_eq!(
+            history(json!({"role": "assistant", "reasoning_content": null, "reasoning": null})),
+            json!({"role": "assistant"})
+        );
+        assert_eq!(
+            history(json!({
+                "role": "assistant",
+                "reasoning_content": "canon",
+                "reasoning": ["before", "after"]
+            })),
+            json!({"role": "assistant", "reasoning_content": "canon"}),
+            "a non-string alias cannot outvote a canonical that is set"
+        );
+        assert_eq!(
+            history(json!({"role": "assistant", "reasoning": "alias"})),
+            json!({"role": "assistant", "reasoning_content": "alias"})
+        );
+        assert_eq!(
+            history(json!({"role": "assistant", "reasoning_content": "canon"})),
+            json!({"role": "assistant", "reasoning_content": "canon"})
+        );
+        assert_eq!(
+            history(json!({
+                "role": "tool",
+                "tool_call_id": "c1",
+                "content": "42",
+                "reasoning_content": "canon",
+                "reasoning": "alias"
+            })),
+            json!({"role": "tool", "content": "42", "tool_call_id": "c1"})
+        );
+        assert_eq!(
+            history(json!({
+                "role": "system",
+                "content": "be brief",
+                "reasoning": "not mine to replay"
+            })),
+            json!({"role": "system", "content": "be brief"})
+        );
+        // A malformed alias sent alone still fails typed validation.
+        for alias in [
+            json!(5),
+            json!({"text": "not mine to replay"}),
+            json!([1, 2]),
+        ] {
+            assert!(
+                try_repaired(json!({
+                    "model": "test",
+                    "messages": [json!({"role": "assistant", "reasoning": alias})]
+                }))
+                .is_err(),
+                "{alias} is not a reasoning history"
+            );
+        }
     }
 
     /// Python's echo is `output_ids_through_stop` — INCLUSIVE of the terminal stop
