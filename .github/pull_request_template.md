@@ -8,7 +8,7 @@
 
 ## Scope
 
-- Affected profile(s): <!-- next (default), next-plain, deprecated 27B or Flash-Next DFlash2, or none -->
+- Affected launch settings (if applicable): <!-- One or two GPUs, width policy, KV format, or other relevant settings -->
 - Source/base: <!-- Pennyroyal branch/release/commit and any upstream issue or PR -->
 
 ## Validation

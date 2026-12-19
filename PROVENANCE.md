@@ -8,7 +8,7 @@
 | Public documentation and distribution branch | `pennyroyal-main-sm120-final`; continues above the runtime release tag |
 | Current release | [Penny Royal 3.3.0](https://github.com/jpezzulli/pennyroyal/releases/tag/pennyroyal-v3.3.0) · [Notes and contributors](RELEASE_NOTES_3.3.md) · [Release record](release-3.3.json) |
 | 3.3 qualification | December 18, one RTX PRO 6000 with Flash-Next ModelOpt NVFP4 and FP8 KV. Full suite at `7e32f9f4b5f`, Rust metrics at `431d95e4669`, Chat token IDs at `d382c2f0ba6`, final focused native checks at `50338b41558`. [Results by revision](RESULTS.md#penny-royal-33) |
-| 3.3 hosted image | [GitHub Actions 50435190455](https://github.com/jpezzulli/pennyroyal/actions/runs/50435190455) built [`98e7cc5be58`](https://github.com/jpezzulli/pennyroyal/commit/98e7cc5be58fa7f7b1a19705049d55009d7fb35f). The December 19 GPU checks used OCI index `sha256:03ebc6719194a22a38d25fa670844d0ac92331a4735704a45e8e091308b9d628`. [Image identity and tests](release-3.3.json) |
+| 3.3 container | The [release record](release-3.3.json) identifies the image source, registry digest and checks for each build. |
 | 3.2.2 release | [Penny Royal 3.2.2](https://github.com/jpezzulli/sglang-rtxpro6000/releases/tag/pennyroyal-v3.2.2) · [Release notes](RELEASE_NOTES_3.2.2.md) · [Integrated native and image build source](https://github.com/jpezzulli/sglang-rtxpro6000/commit/d8828e6a9a9ad78e21589b83fc2febf32da856cd) · [Release record](release-3.2.2.json) |
 | 3.2.2 qualification | On December 11 we tested startup, cold prefill and retrieval, NIXL restore, dependent tools and vision at `0e1ce6eadcf24143a9274debb22ed9fe0f43759d` on one RTX PRO 6000. Two-GPU checks covered launcher configuration on CPU. [Native results](RESULTS.md#penny-royal-322) |
 | 3.2.2 hosted image | [GitHub Actions build 48886212958](https://github.com/jpezzulli/sglang-rtxpro6000/actions/runs/48886212958) from `d8828e6a9a9`. The one-GPU smoke test used OCI index `sha256:2854461ec0bcac5d319524d5222d2b552bc9cbfab7a2cacbf767fa780312ba0e`. [Verified digest promotion](https://github.com/jpezzulli/sglang-rtxpro6000/actions/runs/48907264404) · [Package checks and image identity](release-3.2.2.json) |
@@ -128,7 +128,7 @@ native environment and into the release image by
 | Compatibility guard | `c84ae2ff261d08bb212f5d72867185876d9d71e7` — Penny `<Pennyroyal@agentmail.to>`, local to this packaging and not an upstream change: `nv_internal/cpp/common/memoryUtils.cu` asked for `<sanitizer/asan_interface.h>` unconditionally, which the image's gcc-15 package does not install, so the include now follows the file's own ASAN condition. Non-ASAN builds need nothing new; ASAN builds still require the header. Drop when the pin ships the guard or the build environment always carries the sanitizer headers |
 | Built module | `flashinfer/data/aot/fused_moe_120/fused_moe_120.so`, compiled with `FLASHINFER_CUDA_ARCH_LIST=12.0f`; the module in the qualified 3.2.2 native environment is SHA-256 `5561e4cccf43bfc9a7ec40940b089beeeefbb769509603b9622f2c307e0904de`, the same AOT capture as the 3.2.1 native environment: the added 4,096-row packed gate/up selection moves Python sources, not this compiled payload |
 | Build toolchain | job counts and `CXX` come from the caller; nvcc's host compiler is `CUDAHOSTCXX` when set, mapped onto the `CC` that FlashInfer's `build_cuda_cflags` reads for `-ccbin`, in the build subprocess only |
-| Profile default | the two Next recipes and the two Next startup files export `FLASHINFER_GDN_FP16_ACCUM_MMA=1`; an explicit opt-out is carried by the container settings propagation, the resolved mode is a NIXL namespace field (`gdn_fp16_accum_mma`), and FlashInfer's own default and the 27B profile are unchanged |
+| Profile default | The native and container launchers export `FLASHINFER_GDN_FP16_ACCUM_MMA=1`. Both accept an explicit opt-out. The resolved mode contributes to the NIXL namespace through `gdn_fp16_accum_mma`. FlashInfer’s own default is unchanged. |
 
 `accepted-sources.json` records the SHA-256 of every affected file before and
 after the patch, which is what the step and the image check compare against; it
@@ -228,7 +228,7 @@ without an upstream rebase or dependency refresh.
   launcher integration. [NVME-PLE.md](NVME-PLE.md) documents installation,
   memory savings and the measured performance tradeoff.
 
-The default-off 27B path retains its prior behavior. The published runtime
+The published runtime
 files are the qualified source; the dependency-base package listed above is
 not a prebuilt wheel containing this release. Install the selected release
 source using [BUILD.md](BUILD.md).

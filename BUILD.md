@@ -22,9 +22,7 @@ Actions-built image includes the toolchain and NIXL POSIX plugin; models and
 writable caches remain in host directories. The rest of this page covers the
 native installation.
 
-The GPU build scope is RTX Blackwell for inference, with Ampere and Ada
-Lovelace retained for optional sidecar image preprocessing. CPU preprocessing
-is also available.
+The supported inference target is RTX PRO 6000 Blackwell with Flash-Next ModelOpt NVFP4 and native NEXTN with FR-Spec.
 
 ## Prerequisites
 
@@ -77,7 +75,7 @@ uv pip install --prerelease=allow --index-strategy unsafe-best-match \
 
 .venv/bin/python scripts/pennyroyal/flashinfer/install.py
 
-# The last two native modules: the Rust tree core, then the W4 sampler pair.
+# Build the Rust tree core and both W4 sampling modules.
 .venv/bin/python scripts/pennyroyal/rust_tree/install.py
 .venv/bin/python scripts/pennyroyal/w4_sampler/install.py
 ```
@@ -556,10 +554,9 @@ sanitizer development headers.
 
 The MoE changes are the accepted fused-routing prologue and the two folded
 finalize/expansion passes, with `FLASHINFER_MOE_FUSED_PROLOGUE=0` as their
-kill switch. The GDN change is opt-in: the FP16-accumulate MMA mode of the
-patched SM12x prefill kernels is enabled by the two Next launch recipes and the
-two Next startup scripts through `FLASHINFER_GDN_FP16_ACCUM_MMA=1`, which does
-not change FlashInfer's own default, the online-FP8 choice or the 27B profile.
+kill switch. The native and container launchers enable FP16 accumulation
+in the patched SM12x GDN prefill kernels with `FLASHINFER_GDN_FP16_ACCUM_MMA=1`.
+This leaves FlashInfer’s own default and the online FP8 selection unchanged.
 
 ### Reusing the compiled SM120 module
 

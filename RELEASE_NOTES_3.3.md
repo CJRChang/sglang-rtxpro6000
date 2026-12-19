@@ -16,7 +16,9 @@ We sent Penny three long conversations and a fourth request with five images. Th
 
 ## Inference and GPU memory
 
-Single-GPU FR-Spec now defaults to **seven active requests**, 36 Mamba slots, a 0.97 static memory fraction and fixed W4 verification. That means Flash-Next verifies four tokens at a time whether one request is running or all seven are. This recipe also enables strict thinking.
+Penny Royal now ships one profile, `next`. On one or two GPUs, Flash-Next uses its native NEXTN head with FR-Spec. Every width policy enables strict thinking to filter tool-call markers during reasoning.
+
+Single-GPU FR-Spec now defaults to **seven active requests**, 36 Mamba slots, a 0.97 static memory fraction and fixed W4 verification. That means Flash-Next verifies four tokens at a time whether one request is running or all seven are.
 
 - Penny shares the draft vocabulary before sizing the GPU cache, reuses temporary buffers across expert layers and sizes split-K workspaces to the selected kernels.
 - Sparse attention builds page tables in parallel and reads selected FP8 cache entries directly during long-prefix prefill and eligible verification batches.
@@ -61,7 +63,7 @@ We weighted each native journal sample by its duration. The four- and seven-requ
 | 63,906 tokens | 16,176 | 4.07 s | Returned `READY` |
 | 489,921 tokens | 14,919 | 34.55 s | Recovered all three keys |
 
-The hosted image matched native GPU cache capacity and passed generation, dependent tool calls, vision, all three APIs and metrics checks. We tested one GPU with FP8 KV. [Results and qualification exceptions by revision](RESULTS.md#penny-royal-33)
+The December 19 candidate image matched native GPU cache capacity and passed generation, dependent tool calls, vision, all three APIs and metrics checks. We tested one GPU with FP8 KV. [Results and qualification exceptions by revision](RESULTS.md#penny-royal-33)
 
 ## Where Flash-Next goes from here
 
@@ -73,7 +75,8 @@ I’m happy with where we’ve landed on one card. **3.3 will probably be the la
 
 - [Native installs](BUILD.md#update-an-existing-install) need the Rust server, Rust cache tree and both W4 sampling libraries.
 - For Docker, update the image and [launch files](docker/pennyroyal/README.md#get-the-launch-files) together. The repo moved to [jpezzulli/pennyroyal](https://github.com/jpezzulli/pennyroyal). The image stays at `ghcr.io/jpezzulli/sglang-rtxpro6000`.
-- Saved settings take precedence. Clear any width, request or Mamba slot overrides to use the new defaults. Two-GPU and plain NEXTN capacity and width defaults are unchanged.
+- Keep your saved `next` settings. Clear width, request or Mamba slot overrides to use the new defaults. Two-GPU capacity and width defaults are unchanged.
+- If you use `next-plain`, `27b` or `next-dflash2`, set up `next` with a supported Flash-Next checkpoint before upgrading. The [3.2.2 release](https://github.com/jpezzulli/pennyroyal/releases/tag/pennyroyal-v3.2.2) retains the previous launchers.
 
 ## Credits
 

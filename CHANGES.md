@@ -2,7 +2,8 @@
 
 ## 3.3 — Rust serving and 1.51 million GPU cache tokens on one card
 
-Flash-Next uses an embedded Rust server, a unified Rust cache tree and native
+The only launch profile is `next`, with native NEXTN, FR-Spec and strict
+thinking on one or two GPUs. Flash-Next uses an embedded Rust server, a unified Rust cache tree and native
 Prometheus collection. The single-GPU FR-Spec recipe now defaults to fixed W4,
 seven active requests and 36 Mamba slots. Earlier vocabulary sharing and buffer
 reuse left room for 177,472 more GPU KV tokens than our 3.2.2 configuration.

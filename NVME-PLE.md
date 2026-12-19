@@ -26,8 +26,6 @@ between those snapshots.
   identify it.
 - Rust/Cargo and `uv` are needed once, on a native install, to build the
   isolated reader. The container image already carries it.
-- NVMe placement supports Flash-Next; the 27B/DFlash2 recipe uses its existing
-  memory path.
 
 The public reference checkpoint is
 [RadixArk/Qwen3.8-Flash-Next-NVFP4](https://huggingface.co/RadixArk/Qwen3.8-Flash-Next-NVFP4).
@@ -96,13 +94,12 @@ export PENNY_PLE_NVME_MODEL=/path/on/local-nvme/flash-next-ple
 configs/pennyroyal/serve-flash-next-frspec.sh
 ```
 
-The non-FR-Spec launcher accepts the same options. If the reader was installed
+If the reader was installed
 outside `.ple-nvme`, also set `PENNY_PLE_PLUGIN_DIR` to that exact directory.
 
 Use `PENNY_PLE_BACKEND=ram`, or leave it unset, to use the original pinned-RAM
 path. An explicit NVMe selection fails at startup on an error. The plugin loads
-only in NVMe mode; RAM-backed Flash-Next and the 27B launcher do not discover
-it automatically.
+only in NVMe mode.
 
 ### Inside the container
 

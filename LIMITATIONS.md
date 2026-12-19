@@ -3,17 +3,23 @@
 ## Evidence scope
 
 Penny Royal 3.3.0 supports **Qwen3.8 Flash-Next ModelOpt NVFP4** on RTX PRO
-6000 Blackwell with the model’s native NEXTN prediction head. Use the
+6000 Blackwell with native NEXTN and FR-Spec. Use the
 checkpoint files in their original distributed shard layout; user-repacked
 checkpoints are outside the supported configuration. The [release
 record](release-3.3.json) names the image identity.
 
 | Configuration | What we checked |
 |---|---|
-| One GPU, FR-Spec (`next`) | The [December 18 focused native checks](RESULTS.md#penny-royal-33) at source `50338b41558` covered cold retrieval, host replay, Chat, Responses, Messages and vision at xhigh with the fixed-W4 7/36 pair and a 48 GB host tier, with NIXL explicitly disabled; a separate fresh-process check at `7e32f9f4b5f` restored a long prompt through NIXL FILE. The [December 19 hosted image check](release-3.3.json) covered dependent tools, the served APIs and vision with the public defaults — medium reasoning and the default 32 GB host budget — with NIXL explicitly disabled. [Qualification by revision](RESULTS.md#qualification-by-revision) is the record; the [3.2.2 checks](RESULTS.md#penny-royal-322) remain evidence for that release. |
-| One GPU, full draft vocabulary (`next-plain`) | A maintained alternative. The 3.3.0 measurements above used FR-Spec. |
-| Two GPUs (TP2) | 3.3.0 keeps the earlier two-GPU launch profile and adds no new GPU evidence. [Community GPU results](COMMUNITY-RESULTS.md#flash-next-on-two-gpus) cover the earlier test image and the 3.2.1 release. |
-| 27B and DFlash2 | Deprecated since 3.2. Older launchers and measurements remain available for [legacy setups](CONFIGURATION.md#legacy-profiles). |
+| One GPU, FR-Spec (`next`) | [December 18 native checks](RESULTS.md#qualification-by-revision) covered retrieval, cache reuse, Chat, Responses, Messages and vision. The [December 19 candidate image check](release-3.3.json) also covered dependent tools. |
+| Two GPUs (TP2) | We checked the launch settings on CPU. [Community GPU results](COMMUNITY-RESULTS.md#flash-next-on-two-gpus) cover the earlier test image and 3.2.1. |
+
+The December 18 focused run used xhigh reasoning and 48 GB of HiCache. The December 19 candidate image check used the defaults of medium reasoning and 32 GB. Both explicitly disabled NIXL.
+
+## Images in chat
+
+Send PNG or JPEG images as inline base64 data URLs in user messages.
+The Rust Chat Completions endpoint rejects remote URLs, video, audio and
+file parts. Python preprocessing settings do not control the Rust image cache.
 
 ## Memory and startup
 
@@ -59,7 +65,7 @@ the December 18 run at `50338b41558` cold-retrieved all three keys in
 restored **31,936 of a 31,940-token prompt** through NIXL FILE with all keys.
 The December 11 3.2.2 checks at `0e1ce6eadcf` recorded the same pair, as
 [earlier results](RESULTS.md#penny-royal-322) show. The focused December 18
-run and the December 19 hosted image check each disabled NIXL explicitly;
+run and the December 19 candidate image check each disabled NIXL explicitly;
 `NIXL=off` is an opt-out, not the default. The earlier Docker restart
 checks exercised the model’s startup files with NIXL off.
 
@@ -132,12 +138,8 @@ a change to a particular optimization.
 ## Reproducibility
 
 The [native build](BUILD.md) and [prebuilt image](docker/pennyroyal/README.md)
-need a compatible driver and separately downloaded model files. The qualified
-image is `ghcr.io/jpezzulli/sglang-rtxpro6000:v3.3.0`; the
-[release record](release-3.3.json) names the tested image index
-`sha256:03ebc6719194a22a38d25fa670844d0ac92331a4735704a45e8e091308b9d628`,
-and its package checks compared installed versions with the qualified
-December 18 host.
+need a compatible driver and separately downloaded model files. The [release record](release-3.3.json) lists the image digest and the package checks against the December 18 native environment.
+
 For a repeatable setup, record your checkpoint revision, launch settings,
 GPU configuration and the source commit or image digest.
 

@@ -5,8 +5,7 @@ and run it. The container supplies the runtime; you control the model,
 GPUs, mounts, and settings from ordinary files. No image build or Compose
 setup is required.
 
-The inference target is **RTX PRO 6000 Blackwell, TP1 or TP2**. An Ampere or Ada
-Lovelace sidecar can handle image preprocessing, or you can use the CPU.
+Use one or two RTX PRO 6000 Blackwell GPUs with Qwen3.8 Flash-Next ModelOpt NVFP4.
 For a native install, use [BUILD.md](../../BUILD.md).
 
 ## What goes where
@@ -15,11 +14,8 @@ For a native install, use [BUILD.md](../../BUILD.md).
 Your host
   run.sh                  image, GPUs, port, user and host mount paths
   config/
-    start-flash-next-frspec.sh   model and SGLang startup settings (default)
-    start-flash-next.sh    native-MTP startup settings without FR-Spec
-    start-flash-next-dflash2.sh  legacy Flash-Next + DFlash2 settings
-    start-27b-dflash2.sh   legacy 27B + draft settings
-    nixl-posix.toml / nixl-posix-frspec.toml   disk-cache settings
+    start-flash-next-frspec.sh   model and startup settings
+    nixl-posix-frspec.toml       disk-cache settings
   model files             mounted read-only at /models
   compiler/runtime cache  mounted writable at /cache
   optional NIXL cache     mounted writable at /nixl
@@ -37,18 +33,12 @@ is copied out of the image and no image rebuild is needed.
 
 - Linux, Docker Engine, a compatible NVIDIA driver and NVIDIA Container Toolkit.
 - Downloaded [target model files](../../BUILD.md#reference-and-measured-checkpoints).
-  The Flash-Next DFlash2 profile also needs its draft
-  (`incoai/Qwen3.8-Flash-Next-DFlash2`); the 27B profile needs the 27B DFlash2
-  draft.
 - Writable cache directories owned by the UID/GID you will run as.
 - <a id="selinux-hosts"></a>**SELinux hosts.** Check that directory labels and ownership
   let the container read the model and startup mounts, write to `/cache`,
   and write to `/nixl` when the disk tier is enabled.
-- Enough host RAM: Flash-Next defaults to 32 GB HiCache plus about 48 GiB RAM
-  PLE; 27B defaults to 96 GB HiCache. On either DFlash2 profile the draft keeps
-  its own host cache on top of that figure - the recorded 27B launch spent about
-  96 GB of target KV and Mamba state plus a further 24.83 GB of draft cache, so
-  roughly 121 GB of caches. Leave room for loading and the OS.
+- Allow 32 GB for HiCache and about 48 GiB for the RAM-backed PLE embedding
+  table at the default settings. Leave room for loading and the OS.
 - If using NIXL, a local filesystem supporting its O_DIRECT/io_uring path.
 
 <a id="configure-and-start"></a>
@@ -63,31 +53,25 @@ BASE="https://raw.githubusercontent.com/jpezzulli/pennyroyal/$RELEASE_REF/docker
 mkdir -p pennyroyal/config
 cd pennyroyal
 curl -fL "$BASE/run.sh" -o run.sh
-for file in start-flash-next.sh start-flash-next-frspec.sh start-flash-next-dflash2.sh start-27b-dflash2.sh nixl-posix.toml nixl-posix-frspec.toml; do
+for file in start-flash-next-frspec.sh nixl-posix-frspec.toml; do
   curl -fL "$BASE/config/$file" -o "config/$file"
 done
 chmod +x run.sh
 ```
 
-The source files are also available here: [run.sh](launch/run.sh),
-[default native-MTP Flash-Next startup](launch/config/start-flash-next-frspec.sh),
-[non-FR native-MTP startup](launch/config/start-flash-next.sh),
-[legacy Flash-Next DFlash2 startup](launch/config/start-flash-next-dflash2.sh),
-[legacy 27B startup](launch/config/start-27b-dflash2.sh), and
-[FR-Spec NIXL settings](launch/config/nixl-posix-frspec.toml).
+[run.sh](launch/run.sh) · [Flash-Next startup](launch/config/start-flash-next-frspec.sh) · [NIXL settings](launch/config/nixl-posix-frspec.toml)
 
 ## Edit your configuration
 
 In `run.sh`, set the image tag, host model/cache folders, GPU selection, API
-port and numeric UID/GID. Set `STARTUP` to the file for your chosen model.
+port and numeric UID/GID. Keep the default `STARTUP` path.
 Give that identity read access to the model and startup files and write
 access to the cache directories you use.
 
-In the selected startup file, set `TARGET_MODEL` to its path **inside** the
-container. For example, if `/srv/models` is mounted at `/models`, the host's
-`/srv/models/MyCheckpoint` becomes `/models/MyCheckpoint`. The 27B and
-Flash-Next DFlash2 startups also need `DRAFT_MODEL`. RAM cache size, tensor-parallel size, request capacity,
-PLE placement and image preprocessing are in this startup file.
+In `config/start-flash-next-frspec.sh`, set `TARGET_MODEL` to its path **inside**
+the container. For example, if you mount `/srv/models` at `/models`, enter
+`/models/MyCheckpoint` for `/srv/models/MyCheckpoint`. This file also sets
+the host cache size, GPU count, request capacity and PLE placement.
 
 The [mounted FR-Spec script](launch/config/start-flash-next-frspec.sh)
 checks the bundled map and `tokenizer.json` against pinned checksums.
@@ -109,82 +93,38 @@ turn them on; the Prometheus `/metrics` endpoint is unchanged.
 
 <a id="profiles-and-checks"></a>
 
-| Profile | Startup file |
-|---|---|
-| Flash-Next, native NEXTN MTP with FR-Spec (default, maintained) | `config/start-flash-next-frspec.sh` |
-| Flash-Next without FR-Spec (maintained) | `config/start-flash-next.sh` |
-| Flash-Next with DFlash2 + FR-Spec + FlashInfer verify (deprecated) | `config/start-flash-next-dflash2.sh` |
-| 27B FP8 with DFlash2 (deprecated) | `config/start-27b-dflash2.sh` |
+3.3 ships only `next`. It uses the model’s native NEXTN head with FR-Spec.
+The head drafts from 65,536 token IDs and the target verifies against the
+full vocabulary. Strict thinking filters tool-call markers during reasoning
+on both GPU configurations.
 
-The supported model is Flash-Next with its native NEXTN head. `next` is the default. The legacy launch files and saved IDs remain available. Their most recent serving tests predate 3.2. [Legacy profiles](../../CONFIGURATION.md#legacy-profiles)
+| GPUs | Width policy | Active requests | Device Mamba slots |
+|---|---|---:|---:|
+| One | `fixed-w4` verifies four tokens at a time | 7 | 36 |
+| Two | `tiered` verifies eight tokens for one request and four for two or more | 4 | 24 |
 
-Either DFlash2 startup file also needs the draft checkpoint mounted, and the
-draft's host cache sits **on top of** the HiCache figure in the startup file.
+For two GPUs, pass `--gpu 0,1` to `run.sh` and set `TP_SIZE=2` in the startup file.
+With Compose, expose both GPU IDs in the device reservation and set `TP_SIZE=2`
+in `.env`.
 
-For TP2, `TP_SIZE` does not grant GPU access: expose both RTX PRO 6000 GPUs
-(`device_ids: ["0", "1"]` in the Compose device reservation, `--gpu 0,1` in
-`run.sh`) and set `TP_SIZE=2` in the startup file. If using a sidecar for image
-processing, expose that GPU too
-and select its **container-visible** `cuda:N` index. The sidecar is not part
-of the tensor-parallel inference pair.
-
-FR-Spec is on for `next` and off for `next-plain`. It narrows the draft
-vocabulary; the verify width follows the chosen policy. The single-GPU FR-Spec
-launch defaults to `fixed-w4`: block 4 at every concurrency, launched at steps
-3 / 4 draft tokens, from the image's
-`configs/pennyroyal/adaptive-next-fixed-w4.json`, at 7 requests and 36
-recurrent-state slots. The plain NEXTN and FR-Spec TP2 launches default to
-`tiered`: block 8 for a single running request and block 4 for every batch of
-two or more, from the image's `configs/pennyroyal/adaptive-next.json` (the startup files select and
-hash the chosen file through the image's
-`configs/pennyroyal/mtp-policy.sh`). Which policy that is, is one setting:
-`PENNY_MTP_POLICY` is `fixed-w4` (the single-GPU FR-Spec default, just
-described), `tiered` (the default on the plain NEXTN and FR-Spec TP2 launches)
-or `adaptive` (the v3.0.2 policy: block 4 or 8 at one request under the existing
-hold, block 4 at two or more). It is a line in the startup script's settings
-block, where the file states the rest of its settings. The default profile
-leaves that line blank on the single GPU, so the image selects fixed-W4; set the
-line there to choose another policy:
+Leave `PENNY_MTP_POLICY` blank to use the default for your GPU count. You
+can also select `adaptive`, which chooses four or eight tokens at one request
+and four at higher concurrency. To use the tiered policy on one GPU, edit
+this line in the startup file.
 
 ```bash
 PENNY_MTP_POLICY=tiered          # in config/start-flash-next-frspec.sh
 ```
 
-That is the one place a startup-script launch reads it, so `./configure-penny
---container` writes your answer there and `./run.sh` forwards nothing for it: a generated
-folder launches the policy it was saved with, whatever shell it is started from.
-Running the image profile through Compose instead, where no startup script is
-involved, selects it with `PENNY_MTP_POLICY` in `.env` or in front of the command,
-as `compose.yaml` forwards it. Each policy's hash is a NIXL namespace field, so
-the three choices keep separate persistent caches and nothing is deleted when you
-switch. On the DFlash2 profile the same FR-Spec map rides along,
-and the width is routed the same way: block 6 for one running request, block
-4 for two or more, from the image's
-`configs/pennyroyal/adaptive-dflash2.json`. That profile verifies accepted
-draft tokens with FlashInfer's SM120 kernel
-(`--linear-attn-verify-backend flashinfer`, fixed in the startup file).
+The configurator writes the policy into the startup file. Compose reads
+`PENNY_MTP_POLICY` from its environment. Each policy uses a separate NIXL
+cache namespace. Changing policy leaves the previous cache on disk.
 
-The maintained launch serves the model through the Rust HTTP frontend. Its
-native chat route takes images as inline `data:image/png` or `data:image/jpeg`
-base64 parts in user messages and rejects video, audio, file parts and remote
-image URLs; it never fetches one. The frontend's own preprocessing cache is
-separate and off by default.
-
-The two more lines in the same settings block, `PENNY_MM_PREPROCESS_CACHE_DIR`
-and `PENNY_MM_PREPROCESS_CACHE_SIZE_MB`, belong to the image preprocessing path
-rather than that media handling. The first is a private directory inside the
-container (`/cache/<name>` or `/dev/shm/<name>` are writable with the
-mounts and `--shm-size` this launcher already uses), the second its budget in
-MiB. Both are blank in the shipped files, which is no shared cache and no change
-to the launch. A budget alone is still the per-worker cache the workers already
-had, `0` turns that cache off, and a directory needs a positive budget. The
-directory keeps the budget its index recorded, so a changed budget needs a fresh
-directory. A `--container` save writes your pair into these two lines; the
-Compose path, which has no startup file, forwards them from `.env` instead. The
-settings above belong to your file; the helper that turns them into flags comes
-from the image you start, so a retained older pin launches unchanged while both
-lines stay blank, and refuses a cache requested there by name instead of
-ignoring it.
+For Chat Completions, send images as base64 PNG or JPEG data URLs in user
+messages. The Rust server rejects remote URLs, video, audio and file parts.
+Its image cache is off by default. The `PENNY_MM_PREPROCESS_CACHE_DIR` and
+`PENNY_MM_PREPROCESS_CACHE_SIZE_MB` settings apply to Python preprocessing
+and do not enable the Rust cache.
 
 ## Start and verify
 
@@ -198,12 +138,8 @@ IMAGE='ghcr.io/jpezzulli/sglang-rtxpro6000:v3.3.0'
 
 For Compose, set `PENNYROYAL_IMAGE` to the same reference.
 
-To pin the exact [tested image](../../release-3.3.json), use this full reference
-for `IMAGE` or `PENNYROYAL_IMAGE` in place of the version tag.
-
-```text
-ghcr.io/jpezzulli/sglang-rtxpro6000@sha256:03ebc6719194a22a38d25fa670844d0ac92331a4735704a45e8e091308b9d628
-```
+For a reproducible deployment, use the full image reference from the
+[release record](../../release-3.3.json) in place of the version tag.
 
 The script runs `docker run` in the foreground and shows the server logs.
 Docker pulls the image if needed. Wait for API readiness, then check it from
@@ -215,26 +151,19 @@ curl -fsS http://localhost:8001/v1/models
 ```
 
 Use the port configured in `run.sh` if you changed it. The OpenAI-compatible
-model name is `pennyroyal`. On the maintained `next`/`next-plain` native-MTP
-profiles the launch environment or the Compose environment can rename it with a
-`SERVED_MODEL_NAME` alias, which `run.sh` forwards when
-exported and `compose.yaml` always carries (see
-[CONFIGURATION.md](../../CONFIGURATION.md#models-paths-and-identity)). See the
-[API smoke check](../../RUN.md#smoke-through-the-normal-api)
-for a generation request.
+model name is `pennyroyal`. To change it, export `SERVED_MODEL_NAME` before
+starting `run.sh` or set it in the Compose environment.
+[Model identity](../../CONFIGURATION.md#models-paths-and-identity) · [API smoke check](../../RUN.md#smoke-through-the-normal-api)
 
 Stop with Ctrl-C. Edit your host settings and run the same command to start
 again. Your model files and persistent caches remain in their host folders.
 
-To upgrade, review the new release's sample startup files before restarting:
-the startup script belongs to the same release as the image, and new startup
-files need the new image. Where a pin overrides the launcher's default, move it
-with the release: set `IMAGE=` to the new tag in a `run.sh` you edited (keep the
-assignment; the script runs under `set -u`) or pass `--image`. A
-`PENNYROYAL_IMAGE=` line in saved configurator settings (see
-[the setup guide](../../CONFIGURE.md#update-the-setup-files)) or in the Compose
-`.env` can instead be deleted to follow the new default. To stay on an older
-image deliberately, keep that release's startup files as well.
+**Upgrading from 3.2.** Download the matching launcher and startup files
+into a fresh directory and transfer your settings. Replace any older pin
+in `run.sh`, `--image` or `PENNYROYAL_IMAGE`. If you use the
+[configurator](../../CONFIGURE.md#update-the-setup-files), regenerate the
+launch folder. Keep the original folder with its matching image if you
+still need a [3.2.2 launcher](https://github.com/jpezzulli/pennyroyal/blob/pennyroyal-v3.2.2/docker/pennyroyal/README.md).
 
 ## Optional disk caching
 

@@ -7,9 +7,7 @@ Penny Royal 3.3 serves Qwen3.8 Flash-Next NVFP4 with its native NEXTN prediction
 | Recipe | Target MoE | Native NEXTN MoE | Proposal vocabulary |
 |---|---|---|---|
 | `next`, one GPU (default) | FlashInfer SM12x NVFP4 with packed FP8 expert scales | FlashInfer CUTLASS, BF16 routed experts | 65,536 FR-Spec IDs |
-| `next-plain`, one GPU | FlashInfer CUTLASS | FlashInfer CUTLASS, BF16 routed experts | Full vocabulary |
 | `next`, two GPUs | FlashInfer SM12x NVFP4 with the model’s default scales and four wider verification paths | FlashInfer CUTLASS | 65,536 FR-Spec IDs |
-| `next-plain`, two GPUs | FlashInfer CUTLASS | FlashInfer CUTLASS | Full vocabulary |
 
 On one GPU, FR-Spec selects `flashinfer_sm12x_nvfp4_penny`. Its kernels
 reconstruct the original FP8 scale bytes as they use them. The loader frees
@@ -97,8 +95,9 @@ non-deterministic execution.
 The qualified single-GPU launch (one GPU, packed scales, fixed W4) turns on
 programmatic dependent launch (`SGLANG_TRITON_PDL=1`) and adaptive target
 autotuning (`SGLANG_ADAPTIVE_TARGET_AUTOTUNE=1`), first tried as opt-ins in
-the December 3 run, and adds strict thinking-token filtering and cache
-reporting to the launch line. Every name still yields to an exported value.
+the December 3 run. It also enables cache reporting. You can override the
+two tuning settings explicitly. Strict thinking filters tool-call markers
+during reasoning on both GPU configurations, across all width policies.
 [Launch controls](BUILD.md#operator-tuning)
 
 The recipe keeps FP8 E4M3 KV. An experimental NVFP4 KV cache sits behind an
@@ -124,7 +123,7 @@ These single-GPU FR-Spec runs used different settings.
 | PLE table placement | RAM | RAM | RAM |
 
 The December 18 source run used the release settings with xhigh reasoning and
-a 48 decimal GB host tier, and the December 19 image check used the public
+a 48 decimal GB host tier, and the December 19 candidate image check used the public
 defaults of medium reasoning and the 32 GB host budget. Both disabled NIXL
 explicitly; the disk tier stays on by default. Both sized 1,513,408 GPU KV
 tokens.
