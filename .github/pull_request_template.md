@@ -26,7 +26,7 @@
 ## Checklist
 
 - [ ] I submitted one functional item per pull request, with its related tests and documentation; a different item goes in a separate pull request.
-- [ ] I described which launch profiles are affected, including any changes to deprecated profiles.
+- [ ] I described the affected launch settings and GPU configurations, where relevant.
 - [ ] I included focused correctness evidence appropriate to the change.
 - [ ] I documented user-visible behavior, configuration, or provenance changes.
 - [ ] I kept unrelated changes out of this pull request.

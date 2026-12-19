@@ -45,7 +45,8 @@
     "Collect Prometheus metrics in Rust and offer optional Grafana Live publishing.",
     "Share the draft vocabulary before automatic KV sizing, reuse prefill buffers and reduce projection workspaces.",
     "Read selected FP8 KV slots directly and optimize packed expert verification, hyper-connections, Gated DeltaNet and W4 sampling.",
-    "Preserve literal image markers alongside real images in Chat (#243)."
+    "Preserve literal image markers alongside real images in Chat (#243).",
+    "Batch logit_bias updates to avoid stalling active streams (#254, discussion #216)."
   ],
   "defaults_and_policy": {
     "tp1_frspec": {
@@ -233,7 +234,8 @@
     "qsa": "lihong (@leehom0123), with giansha’s paged prefill and Lesilva’s NVFP4 work",
     "rust_cache": "Jialin Ouyang and contributors, sgl-project/sglang#32710",
     "hyper_connections": "aiueo52, Hyperburst",
-    "sampling": "Liangsheng Yin and sgrigory, sgl-project/sglang#52035 and #52054"
+    "sampling": "Liangsheng Yin and sgrigory, sgl-project/sglang#52035 and #52054",
+    "logit_bias": "Vasilis Fotopoulos reported the stall in discussion #216. PR #254 follows sgl-project/sglang#52185."
   },
   "container": {
     "local": {
@@ -434,6 +436,7 @@
       }
     }
   },
+  "publication_pr": "https://github.com/jpezzulli/pennyroyal/pull/305",
   "pull_requests": [
     {
       "number": 246,

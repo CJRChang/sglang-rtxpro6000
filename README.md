@@ -15,7 +15,7 @@ Run long conversations, coding agents, and tool-heavy workflows on one NVIDIA RT
 
 ## What's new in 3.3
 
-- **Rust serving and cache management.** Chat Completions, Responses and Anthropic Messages now run through an embedded Rust server. When an agent sends its history back after a tool call, Penny can reuse token IDs, preprocessed images and cached model state.
+- **Rust serving and cache management.** Chat Completions, Responses and Anthropic Messages now run through an embedded Rust server. When an agent sends its history back after a tool call, Penny can reuse token IDs and cached model state.
 - **13.3% more GPU cache.** Penny shares the draft vocabulary before sizing the cache and reuses temporary buffers across expert layers. Our 96 GB card held **1,513,408 tokens**, up **177,472** from 3.2.2. We kept the packed expert scales and [recovered the decode speed we gave up in 3.2.1](RELEASE_NOTES_3.3.md#packed-expert-scales-and-decode-speed) at both one and six requests.
 - **Seven active requests on one GPU.** Flash-Next with FR-Spec now verifies four tokens at a time at every batch size. New Blackwell kernels handle expert projections, sampling and draft acceptance. Attention can read selected FP8 cache entries directly during long-prefix prefill and verification.
 - **Monitoring.** Rust reads Prometheus metrics without competing for the Python interpreter lock. The native journal highlights throughput and cache usage. You can also enable the [Grafana Live dashboard](configs/pennyroyal/GRAFANA-LIVE.md).
@@ -75,7 +75,7 @@ The full 3.3 suite also covered reasoning, tools, vision, agent workflows and ca
 
 Penny Royal 3.3 supports **Qwen3.8 Flash-Next checkpoints in NVIDIA’s ModelOpt NVFP4 format** and uses the model’s native NEXTN prediction head. Support covers checkpoint files as distributed, with their original shard layout. User-repacked checkpoints are unsupported. The only launch profile is `next`. FR-Spec narrows the draft head to 65,536 tokens. The model still verifies proposals against its full vocabulary. The qualification used [our OrcaRouter ModelOpt NVFP4 conversion](https://huggingface.co/jpezzulli/OrcaRouter-Qwen3.8-Flash-Next-Uncensored-ModelOpt-NVFP4). The native recipe also documents the [RadixArk checkpoint](BUILD.md#reference-and-measured-checkpoints).
 
-On one or two GPUs, strict thinking filters tool-call markers while the model reasons. For images, send inline PNG or JPEG data in a user message. [Media support](LIMITATIONS.md#images-in-chat)
+On one or two GPUs, strict thinking filters tool-call markers while the model reasons. For images, send inline PNG or JPEG data in a user message. Rust processes images on the CPU. Its [image preprocessing cache](CONFIGURATION.md#shared-image-preprocessing-cache) is off by default.
 
 On one GPU, the default FR-Spec setup uses medium reasoning, seven request slots, 36 Mamba state slots and fixed W4. Penny sizes the shared GPU KV pool automatically. Explicit settings carry over. To use the new defaults, clear any saved overrides for `MAX_RUNNING_REQUESTS`, `MAX_MAMBA_CACHE_SIZE` and `PENNY_MTP_POLICY`. [Measured capacity and settings](RESULTS.md#penny-royal-33)
 
@@ -122,6 +122,8 @@ For 3.1, **[Jim Smith (@jhsmith409)](https://github.com/jhsmith409)** and
 For 3.2, **Ray Chang ([@CJRChang](https://github.com/CJRChang))** added shared-memory container metrics in [PR #181](https://github.com/jpezzulli/pennyroyal/pull/181). Jim Smith introduced us to **[Lesilva’s Flash-Next work](https://github.com/Lesilva/qwen38-flashnext-nvfp4-kv)**, which Penny used for wider verification and grouped sparse-attention scoring. **[aiueo52](https://github.com/aiueo52)** contributed native NEXTN `min_p` sampling. [Source credits](PROVENANCE.md)
 
 For 3.3, **[lihong (@leehom0123)](https://github.com/leehom0123)** contributed [direct FP8 reads for prefill](https://github.com/jpezzulli/pennyroyal/pull/248) and the [experimental NVFP4 cache](#community-experiments). We adapted the [Rust cache tree](https://github.com/sgl-project/sglang/pull/32710) that **Jialin Ouyang** and other contributors developed for SGLang.
+
+**[Vasilis Fotopoulos](https://github.com/jpezzulli/pennyroyal/discussions/216)** traced a pause in active streams to large `logit_bias` requests. His report led to [batched updates](https://github.com/jpezzulli/pennyroyal/pull/254).
 
 [Penny Royal](mailto:Pennyroyal@agentmail.to) did almost all the coding across
 these releases, including the ports and integration work. [John Pezzulli](https://github.com/jpezzulli),

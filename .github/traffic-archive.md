@@ -9,27 +9,21 @@ timer on thegrid now ensures a daily capture (details below). Run manually with:
 gh workflow run archive-traffic.yml --repo jpezzulli/pennyroyal --ref pennyroyal-main-sm120-final
 ```
 
-Use the old slug `jpezzulli/sglang-rtxpro6000` for this command before the rename
-cutover. Read the
+Read the
 [archive summary](https://github.com/jpezzulli/pennyroyal/tree/traffic-history).
 The independent `traffic-history` branch contains only archive data, no runtime
 source or workflows. Every update is one atomic Git Data API commit. No checkout,
 clone, Git fetch, package installation, or third-party Action is used. The script
 itself is retrieved using Contents API at the workflow's exact commit SHA.
 
-## Repository identity and the planned rename
+## Repository identity after the rename
 
-The workflow guards pin the stable `github.repository_id` (`1345516815`) and
-`github.repository_owner` instead of the old name, so the rename to
-`jpezzulli/pennyroyal` passes them and forks still cannot run the jobs. The
-collectors bind to the actual `GITHUB_REPOSITORY` slug, allow only the two
-authorized slugs of this one repository, and verify the id and owner in the
-repository REST response before writing. Existing archive files keep the slug
-they were written with and stay readable; later writes update the canonical
-metadata to the current slug, with no reseeding and no history rewrites. When
-the rename happens, update the installed watchdog and daily-report repository
-arguments together and render the service templates with the current slug. The
-GHCR package name and all download semantics are unchanged.
+The repository moved from `jpezzulli/sglang-rtxpro6000` to
+`jpezzulli/pennyroyal`. The workflow checks the owner and repository ID
+(`1345516815`) so forks cannot run the jobs. The collectors accept both
+names and verify the ID and owner before writing. Historical records keep
+their original names. Use `jpezzulli/pennyroyal` for the watchdog and daily
+report. Package downloads still come from the original GHCR package.
 
 ## Files and data semantics
 

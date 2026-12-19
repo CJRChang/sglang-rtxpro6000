@@ -11,8 +11,9 @@ We sent Penny three long conversations and a fourth request with five images. Th
 - The embedded Rust server handles OpenAI Chat Completions, stateless Responses and Anthropic Messages, including streaming, API keys, reasoning settings and token accounting.
 - Rust handles tokenization and detokenization. When an agent sends back its history after a tool call, Penny can reuse token IDs for the unchanged start of the rendered prompt.
 - A unified Rust radix tree tracks matching prefixes and manages attention and Mamba state with HiCache. In a fresh process, Penny restored 31,936 of 31,940 tokens from NIXL storage along with the Mamba state and recovered all three keys.
-- Rust image workers can reuse preprocessed images. Chats can now quote a vision marker alongside a real image ([#243](https://github.com/jpezzulli/pennyroyal/issues/243)).
+- Rust processes inline PNG and JPEG images on the CPU. Its separate image preprocessing cache is off by default. Chats can now quote a vision marker alongside a real image ([#243](https://github.com/jpezzulli/pennyroyal/issues/243)).
 - Responses preserves tool identities and argument order during replay. Non-streaming Chat retains the optional `prompt_token_ids` and `response_token_ids` fields.
+- Large `logit_bias` requests could pause other streams while Penny wrote one value at a time to the GPU. Penny now batches those writes. In [December 15 tests with 103,330 entries](RESULTS.md#large-logit-bias-requests), the longest gaps fell from 1.57–1.91 seconds to 207–248 ms.
 
 ## Inference and GPU memory
 
@@ -86,6 +87,8 @@ I’m happy with where we’ve landed on one card. **3.3 will probably be the la
 
 We adapted the hyper-connection changes from [aiueo52’s Hyperburst work](https://github.com/aiueo52). Their audit also caught the sampling undercount. Thanks to **Liangsheng Yin** and **sgrigory** for the upstream fix in [SGLang #52035](https://github.com/sgl-project/sglang/pull/52035) and [#52054](https://github.com/sgl-project/sglang/pull/52054).
 
+Thanks to **Vasilis Fotopoulos** for [tracing the stream pauses](https://github.com/jpezzulli/pennyroyal/discussions/216). [Our fix](https://github.com/jpezzulli/pennyroyal/pull/254) follows the batching approach in [SGLang #52185](https://github.com/sgl-project/sglang/pull/52185).
+
 <details>
 <summary>Pull requests by area</summary>
 
@@ -98,5 +101,6 @@ We adapted the hyper-connection changes from [aiueo52’s Hyperburst work](https
 - **Experimental NVFP4 KV** [#246](https://github.com/jpezzulli/pennyroyal/pull/246) · [#250](https://github.com/jpezzulli/pennyroyal/pull/250) · [#296](https://github.com/jpezzulli/pennyroyal/pull/296) · [#301](https://github.com/jpezzulli/pennyroyal/pull/301)
 - **CUDA, image verification and versioning** [#299](https://github.com/jpezzulli/pennyroyal/pull/299) · [#300](https://github.com/jpezzulli/pennyroyal/pull/300) · [#302](https://github.com/jpezzulli/pennyroyal/pull/302)
 - **Repository rename** [#297](https://github.com/jpezzulli/pennyroyal/pull/297) · [#298](https://github.com/jpezzulli/pennyroyal/pull/298)
+- **3.3 documentation and release record** [#305](https://github.com/jpezzulli/pennyroyal/pull/305)
 
 </details>

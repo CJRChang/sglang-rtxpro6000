@@ -38,8 +38,7 @@ mixed-MXFP8 build and cannot claim rowwise-FP8 caches.
 The small-batch kernels follow the automatic selection unless overridden.
 The wider verification kernels have their own switches and still need
 compatible weights and shapes. [Expert scale packing](BACKENDS.md#precision-and-weight-loading)
-is independent of online FP8. [Legacy profiles](CONFIGURATION.md#legacy-profiles)
-keep their recorded settings.
+is independent of online FP8.
 
 ### Donor W8A16 GEMV for the output heads
 
@@ -110,9 +109,10 @@ The RadixArk checkpoint scored 95.75/100 in one blinded local validation-suite
 review, with no fatal cap. The review did not compare model quality between
 precision modes.
 
-The public recipe uses
+That review used
 [RadixArk/Qwen3.8-Flash-Next-NVFP4](https://huggingface.co/RadixArk/Qwen3.8-Flash-Next-NVFP4).
-For other checkpoints, use the Qwen3.8 Flash-Next architecture, ModelOpt NVFP4
+The [3.3 setup guide](BUILD.md#reference-and-measured-checkpoints) lists current checkpoints.
+Use the Qwen3.8 Flash-Next architecture, ModelOpt NVFP4
 expert layout, tokenizer/FR-Spec mapping, native-MTP shape and expected
 unquantized projection structure.
 
@@ -125,10 +125,9 @@ unquantized projection structure.
 - The short result is a three-run median. The long-context C1 rows are single
   observations, and the C4 outputs did not all have the same length.
 - The observed standard-pool VRAM difference is useful headroom. Those runs
-  carried the recipe's then-default 824,384-token cap; the FR-Spec recipe now
-  leaves the pool to the sizing SGLang profiles from the memory the launch
-  leaves it, within the configured static memory fraction, and takes a cap only
-  when `MAX_TOTAL_TOKENS` is supplied. An explicit 1,000,000-token pool was
+  used the then-default 824,384-token cap. FR-Spec now sizes the pool
+  automatically from available GPU memory within the configured static
+  fraction. Set `MAX_TOTAL_TOKENS` to cap it. An explicit 1,000,000-token pool was
   separately tested with RAM PLE, CPU media preprocessing and one visible GPU,
   leaving 5.21 GiB after graphs and at least 1,187 MiB in the sampled media
   window. Served context remains 524,288 tokens; no speed comparison was run.

@@ -7,39 +7,26 @@ head on RTX PRO 6000 Blackwell. Choose a [fresh install](#fresh-install) or
 Install Penny Royal 3.3.0 from the `pennyroyal-v3.3.0` ref used below.
 [Release notes](RELEASE_NOTES_3.3.md) · [Release record](release-3.3.json)
 
-3.3.0 runs the Flash-Next recipes on the Rust HTTP server and the Rust tree
-core. Export `SGLANG_BUILD_RUST_EXTS=_server` before the first editable
-`uv pip install` in either flow, so that install builds the Rust HTTP extension
-exactly once. The remaining native modules — the Rust tree core, and the W4
-sampler pair that serves the default single-GPU packed fixed-W4 recipe — come
-from two installer scripts. The fresh sequence below runs them as its last step;
-[Native extensions for the release](#native-extensions-for-the-release) explains
-what each builds and how to verify all four.
+Penny Royal 3.3.0 uses four compiled modules. Set
+`SGLANG_BUILD_RUST_EXTS=_server` before the first editable install to
+build the Rust HTTP server. Two more scripts install the Rust cache tree
+and the pair of W4 sampling libraries. Both installation paths below include
+[checks for all four](#native-extensions-for-the-release).
 
-For a prebuilt environment, use the
-[Penny Royal container guide](docker/pennyroyal/README.md). Its GitHub
-Actions-built image includes the toolchain and NIXL POSIX plugin; models and
-writable caches remain in host directories. The rest of this page covers the
-native installation.
-
-The supported inference target is RTX PRO 6000 Blackwell with Flash-Next ModelOpt NVFP4 and native NEXTN with FR-Spec.
+The [prebuilt container](docker/pennyroyal/README.md) includes the compiled
+modules and the NIXL POSIX plugin. Models and writable caches stay on the host.
+The rest of this guide covers native installation.
 
 ## Prerequisites
 
-Use Linux with an RTX PRO 6000 Blackwell (SM120), a working NVIDIA driver,
-Git, `uv`, CUDA 13.4, GCC/G++ 15, Rust, Cargo and Ninja. The FlashInfer packaging
-step below runs Ninja from the build environment, so the bootstrap line of the
-fresh sequence installs it. The native build steps also need the C/C++ toolchain
-and `cmake`, `meson` and `pkg-config`, and the HiCache tier compiles its
-cache-hash helper on first use and links OpenSSL `libcrypto`, so keep the
-OpenSSL development headers installed. The prebuilt image installs all of these
-(`gcc15`, `make`, `ninja-build`, `cmake`, `meson`, `pkgconf`, `openssl-devel`,
-`rust`, `cargo`). These instructions install SGLang, not the driver or
-operating-system toolchain. The [tested versions](#qualified-environment) are
-listed below.
+Use Linux with a working NVIDIA driver for RTX PRO 6000 Blackwell (SM120).
+Install Git, `uv`, CUDA 13.4, GCC/G++ 15, Make, Rust, Cargo, CMake, Meson and
+`pkg-config`. The fresh install below adds Ninja for FlashInfer. Keep the
+OpenSSL development headers installed. HiCache compiles a helper on first
+use and links it against `libcrypto`.
 
-The launch recipes require substantial host RAM and disk space; see
-[host memory and first start](RUN.md#host-memory-and-first-start).
+Check the [tested versions](#qualified-environment) and
+[host memory and disk requirements](RUN.md#host-memory-and-first-start).
 The [NIXL POSIX installation](#nixl-posix) below is optional. It serves the disk
 tier, which is on by default. With `NIXL=off` the GPU radix cache and the
 host-RAM HiCache tier need no NIXL packages.
@@ -382,7 +369,10 @@ These are the versions used for the release. A fresh native install can
 resolve newer versions of unpinned packages. Use the release container for
 the packaged environment.
 
-The 3.2.1 pre-build inventory covered 232 native distributions on Python 3.12.13. Both images passed all 233 package checks, including the image-only `types-PyYAML` package. Each reported Penny Royal 3.2.1 from build revision `b98b459f0a9`. The 3.2.2 baseline is the same 232 native distributions plus that one image-only addition, re-derived from the qualified candidate environment on December 11, 2026 with no shared runtime pin moved. The 3.3.0 baseline is the same set again, re-derived from the qualified candidate environment on December 18, 2026 with no shared runtime pin moved. [3.2.1 release record](release-3.2.1.json) · [3.2.2 record](release-3.2.2.json) · [3.3 record](release-3.3.json)
+The December 18 [3.3 baseline](docker/pennyroyal/native-baseline.json)
+covers 232 native packages. The image excludes 14 development tools and adds
+`types-PyYAML`. All shared runtime pins match 3.2.2. The hosted image passed
+[all 233 package checks](release-3.3.json).
 
 <a id="operator-tuning"></a>
 

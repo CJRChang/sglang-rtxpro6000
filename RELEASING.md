@@ -28,7 +28,7 @@ two GPUs and keep CPU launch checks separate from hardware results.
 - [ ] Every new user setting appears where needed: native instructions, host container startup files, environment examples and configurator.
 - [ ] Configurator saves, reloads and passes settings to the launched process.
 - [ ] Defaults agree across native, container and generated launches. Check strict thinking on TP1 and TP2 with every width policy and supported scale backend. TP1 defaults to fixed W4 and 7 requests with 36 Mamba slots. TP2 defaults to tiered and 4 requests with 24 slots. Verify explicit overrides and keep diagnostics off by default.
-- [ ] The narrowed GPU build is integrated: RTX PRO 6000 Blackwell inference at TP1/TP2, with Ampere/Ada retained for sidecar image processing. Record actual image identity and size; do not invent a size reduction.
+- [ ] Check the RTX PRO 6000 Blackwell launch settings for TP1 and TP2. Record which GPU configurations ran, the actual image identity and its size. The image retains Ampere and Ada build targets. Rust Chat processes images on CPU.
 - [ ] Fresh-install and upgrade instructions fetch the correct files, including setup updates made after a runtime release.
 - [ ] Version references, image defaults and compatibility hashes are updated.
 - [ ] Update the user-visible Penny Royal version for the release. Before publication, verify its actual output in both the native release environment and built candidate container; record the commands or endpoints and output on the release item. Identify any upstream SGLang package version separately.

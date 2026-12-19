@@ -51,6 +51,18 @@ Our benchmark reads `/metrics` every 250 ms alongside ordinary Prometheus monito
 
 The Rust reader matched all 300 captured scheduler samples. These timings compare two development revisions of 3.3.
 
+### Large logit bias requests
+
+On December 15 and 18, we streamed a 640-token reply on one RTX PRO 6000. After 36 chunks, we sent a second Chat request with either one token ID or 103,330 IDs in `logit_bias`. We measured the longest gap between chunks the first client received while the requests overlapped.
+
+| Development build | One ID | 103,330 IDs, two trials |
+|---|---:|---:|
+| Before batching, `f7c1de1459d` | 239 ms | 1,910 and 1,567 ms |
+| Batched writes, `9448b33e2bb` | 241 ms | 248 and 207 ms |
+| Rust frontend, December 18, `d0f5b52444b` | 313 and 277 ms | 343 and 355 ms |
+
+On December 18 the large requests still took longer to finish. The multi-second pauses in the other stream did not recur. These are client-visible gaps with a synthetic bias map. [Vasilis Fotopoulos’s report](https://github.com/jpezzulli/pennyroyal/discussions/216) led to [the scheduler change](https://github.com/jpezzulli/pennyroyal/pull/254).
+
 ### Qualification by revision
 
 - **Full native suite, `7e32f9f4b5f`.** All nine answers in each reasoning schedule finished naturally, with no looping. Sequential reasoning scored 94.795/100 before a critical retry-logic error capped it at **35/100**. The proposed code would reject a valid retry. Three-user reasoning scored **98.285/100**.
@@ -85,7 +97,7 @@ The cold 489,921-token prompt returned all three keys. In a separate restart che
 - **Packed gate/up tile at 4,096 rows.** The paired warm-kernel, cold-prefix runs recorded with the accepted kernel source on December 10 are listed as the 32-row baseline and then the 64-row selection: **4.686 s → 4.888 s** over a 63,906-token scheduler prefill and **44.462 s → 40.261 s** over a 489,921-token one. The long prefill gains **4.2 s** and the short one gives up **0.2 s**, so the tile is scoped to that dispatch rather than made a general policy. The 64-row output matched the qualified 32-row bytes bit for bit on balanced and skewed frozen routing with actual scales.
 - **Comparison to 3.2.1.** The December 8 packed-scale run at `97cfa361d02` reported 210.05 / 381.27 at one request and 660.46 / 771.26 across six at a 32 GB host cache. The two launches differ in host cache size, source and start path, so that pairing is an observation and not a matched before-and-after.
 - **Container startup.** The local and GitHub Actions images built from `d8828e6a9a9` both generated `READY` on cold and warm starts. With NIXL off and the same writable `/cache` across each pair of starts, each image reused its bulk plan and all 48 packed-scale files. Both passed the two-step tool check. [Image details](release-3.2.2.json)
-- **Topology.** We tested 3.2.2 on one GPU and checked the two-GPU launch settings on CPU. The community tested `3.2.0-tp2-test` and the 3.2.1 release image on two GPUs. [Community field reports](COMMUNITY-RESULTS.md#flash-next-on-two-gpus) · [Discussion #215](https://github.com/jpezzulli/pennyroyal/discussions/215)
+- **Topology.** We tested 3.2.2 on one GPU and checked the two-GPU launch settings on CPU. Community members ran the test image, 3.2.1 and 3.2.2 on two GPUs. [Community field reports](COMMUNITY-RESULTS.md#flash-next-on-two-gpus) · [Discussion #215](https://github.com/jpezzulli/pennyroyal/discussions/215)
 
 [Release record](release-3.2.2.json) · [Release notes](RELEASE_NOTES_3.2.2.md)
 

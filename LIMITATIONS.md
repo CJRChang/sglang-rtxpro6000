@@ -11,7 +11,7 @@ record](release-3.3.json) names the image identity.
 | Configuration | What we checked |
 |---|---|
 | One GPU, FR-Spec (`next`) | [December 18 native checks](RESULTS.md#qualification-by-revision) covered retrieval, cache reuse, Chat, Responses, Messages and vision. The [December 19 container check](release-3.3.json) also covered dependent tools. |
-| Two GPUs (TP2) | We checked the launch settings on CPU. [Community GPU results](COMMUNITY-RESULTS.md#flash-next-on-two-gpus) cover the earlier test image and 3.2.1. |
+| Two GPUs (TP2) | We checked the launch settings on CPU. [Community GPU results](COMMUNITY-RESULTS.md#flash-next-on-two-gpus) cover the earlier test image, 3.2.1 and 3.2.2. |
 
 The December 18 focused run used xhigh reasoning and 48 GB of HiCache. The December 19 container check used the defaults of medium reasoning and 32 GB. Both explicitly disabled NIXL.
 
@@ -24,9 +24,9 @@ file parts. Python preprocessing settings do not control the Rust image cache.
 ## Memory and startup
 
 - **The 524,288-token limit applies to one request.** All active requests
-  share the GPU pool. More concurrent requests, extra recurrent state slots
-  and image preprocessing on the model GPU can reduce the space available
-  for long prompts. Check the capacity reported at startup.
+  share the GPU pool. More concurrent requests and extra recurrent state
+  slots can reduce the space available for long prompts. Check the capacity
+  reported at startup.
 - **Budget for the model as well as the cache.** The tested FP8 embedding
   table alone occupies 47.68 GiB of host RAM. The default 32 GB HiCache
   budget is additional. The host Mamba pool is carved from that same
@@ -95,10 +95,10 @@ how much quality changes relative to the original higher-precision model or
 unmodified upstream SGLang. Lossless reconstruction of expert scale bytes
 answers a narrower question about how Penny stores the loaded model.
 
-In the [December 8 suite](RESULTS.md#penny-royal-321), one concurrent answer
-proposed a SQL update without restricting which rows it would change. The
-report also covers tool-scoring exceptions and missing streamed token IDs.
-The December 11 release used focused checks.
+In the [3.3 reasoning suite](RESULTS.md#qualification-by-revision), one
+sequential answer contained a pseudocode error that capped the score at
+35/100. All 30 tool selections and arguments were correct. Three final
+answers missed the scorer’s exact wording.
 For your own tools, inspect the selected function and its arguments as well
 as the final answer. A parseable call can still request the wrong operation.
 
@@ -111,8 +111,10 @@ as the final answer. A parseable call can still request the wrong operation.
   a literal `</parameter>` inside a string argument.
   [#241](https://github.com/jpezzulli/pennyroyal/issues/241) tracks
   argument types defined through local JSON Schema `$ref` references.
-  Both are parser investigations prompted by outside reports. Neither
-  establishes an end-to-end failure on Penny Royal 3.2.2.
+  Both are parser investigations prompted by outside reports.
+- [#247](https://github.com/jpezzulli/pennyroyal/issues/247) concerns literal
+  reasoning delimiters such as `</think>` in input text. Strict thinking
+  filters tool-call markers in generated reasoning. The input case remains open.
 
 ### 3.1.4 compatibility scope
 
