@@ -15,10 +15,12 @@ Run long conversations, coding agents, and tool-heavy workflows on one NVIDIA RT
 
 ## What's new in 3.3
 
-- **More room for long conversations.** Our 96 GB card held **1,513,408 tokens of shared GPU cache**, up **177,472 (+13.3%)** from 3.2.2. Penny now shares the draft vocabulary before sizing the cache and reuses temporary GPU buffers across expert layers.
+- **Rust serving and cache management.** Chat Completions, Responses and Anthropic Messages now run through an embedded Rust server. When an agent sends its history back after a tool call, Penny can reuse token IDs, preprocessed images and cached model state.
+- **13.3% more GPU cache.** Penny shares the draft vocabulary before sizing the cache and reuses temporary buffers across expert layers. Our 96 GB card held **1,513,408 tokens**, up **177,472** from 3.2.2.
 - **Seven active requests on one GPU.** Flash-Next with FR-Spec now verifies four tokens at a time at every batch size. New Blackwell kernels handle expert projections, sampling and draft acceptance. Attention can read selected FP8 cache entries directly during long-prefix prefill and verification.
-- **An embedded Rust server.** Chat Completions, Responses and Anthropic Messages share the same request handling. Penny reuses token IDs when the start of a rendered conversation matches exactly and caches preprocessed images. A Rust cache tree coordinates reuse of attention and Mamba state across GPU memory and HiCache.
-- **Live monitoring.** Rust reads Prometheus metrics without competing for the Python interpreter lock. The server journal highlights throughput and cache usage. You can also enable the [Grafana Live dashboard](configs/pennyroyal/GRAFANA-LIVE.md).
+- **Monitoring.** Rust reads Prometheus metrics without competing for the Python interpreter lock. The native journal highlights throughput and cache usage. You can also enable the [Grafana Live dashboard](configs/pennyroyal/GRAFANA-LIVE.md).
+
+**3.3 is probably the last feature release for Qwen3.8 Flash-Next.** We’re down to [shaving a few microseconds off individual kernels](RELEASE_NOTES_3.3.md#where-flash-next-goes-from-here). I’ll keep maintaining Flash-Next and fixing bugs while we evaluate **NanoChonk 95B**.
 
 [3.3 release notes and upgrade steps](RELEASE_NOTES_3.3.md) · [3.2.2 notes](RELEASE_NOTES_3.2.2.md) · [All releases](https://github.com/jpezzulli/pennyroyal/releases)
 

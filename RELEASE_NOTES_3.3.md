@@ -1,42 +1,76 @@
 # Penny Royal 3.3
 
-On one 96 GB RTX PRO 6000, Penny Royal now holds **1,513,408 tokens of shared GPU cache** in our Flash-Next setup. That’s **177,472 more tokens (+13.3%)** than we measured with 3.2.2. Each conversation can still use up to 524,288 tokens.
+Penny Royal 3.3 moves the Flash-Next server, tokenizer, image processing, cache tree and metrics collection into Rust. On the GPU, we reworked how Flash-Next verifies draft tokens and how much memory it sets aside for temporary work.
 
-## Seven active requests on one GPU
+On one 96 GB RTX PRO 6000, our shared GPU cache grew from **1,335,936 tokens in 3.2.2 to 1,513,408 in 3.3**. That’s an extra **177,472 tokens (+13.3%)** across requests. The limit for any one conversation stays at 524,288.
 
-The single-GPU FR-Spec recipe now defaults to seven requests, 36 Mamba state slots and a fixed verification width of four tokens. Penny shares the draft vocabulary before it sizes the cache and reuses temporary GPU buffers across expert layers. That leaves more memory for conversation history.
+We sent Penny three long conversations and a fourth request with five images. Then we replayed all four requests. Penny found all nine keys buried in the text and read all five slide titles both times. On the second pass, **all but 34 of the 1,433,826 input tokens came from GPU cache**.
 
-On the final native candidate we measured **218.48 tok/s** with one request and **744.64 tok/s total** with seven generating together. With kernels warm and no prefix hit, a 489,921-token prompt returned its first token in **34.55 seconds** and the answer included all three requested keys. [Measurements and settings](RESULTS.md#penny-royal-33)
+## Rust serving architecture
 
-## What happens when a conversation comes back
+- The embedded Rust server handles OpenAI Chat Completions, stateless Responses and Anthropic Messages, including streaming, API keys, reasoning settings and token accounting.
+- Rust handles tokenization and detokenization. When an agent sends back its history after a tool call, Penny can reuse token IDs for the unchanged start of the rendered prompt.
+- A unified Rust radix tree tracks matching prefixes and manages attention and Mamba state with HiCache. In a fresh process, Penny restored 31,936 of 31,940 tokens from NIXL storage along with the Mamba state and recovered all three keys.
+- Rust image workers can reuse preprocessed images. Chats can now quote a vision marker alongside a real image ([#243](https://github.com/jpezzulli/pennyroyal/issues/243)).
+- Responses preserves tool identities and argument order during replay. Non-streaming Chat retains the optional `prompt_token_ids` and `response_token_ids` fields.
 
-Penny now serves OpenAI Chat Completions, stateless Responses and Anthropic Messages through an embedded Rust server. When a client resends a long conversation, Penny can reuse the token IDs for the part of the rendered prompt that matches exactly. It can also reuse images it has already processed.
+## Inference and GPU memory
 
-A separate Rust cache tree tracks which parts of the conversation the model has already processed. It coordinates attention data and Mamba state across GPU memory and HiCache, with optional NIXL storage for restarts. Thanks to **Jialin Ouyang** and the [upstream SGLang contributors](https://github.com/sgl-project/sglang/pull/32710) for the unified cache tree.
+Single-GPU FR-Spec now defaults to **seven active requests**, 36 Mamba slots, a 0.97 static memory fraction and fixed W4 verification. That means Flash-Next verifies four tokens at a time whether one request is running or all seven are. This recipe also enables strict thinking.
 
-The server checks configured API keys, reports token usage and carries reasoning settings through all three APIs. The default one-GPU FR-Spec recipe enables strict thinking. Responses preserves tool identities when clients replay a conversation. You can quote a vision marker in a chat that also includes a real image ([#243](https://github.com/jpezzulli/pennyroyal/issues/243)). Non-streaming Chat retains the optional `prompt_token_ids` and `response_token_ids` fields.
+- Penny shares the draft vocabulary before sizing the GPU cache, reuses temporary buffers across expert layers and sizes split-K workspaces to the selected kernels.
+- Sparse attention builds page tables in parallel and reads selected FP8 cache entries directly during long-prefix prefill and eligible verification batches.
+- Packed expert verification uses eight-row tiles for the gate and up projections and sixteen for the down projection. Compact W4 kernels handle sampling and draft acceptance. Sampling penalties now account for every accepted token in the block.
+- We fused hyper-connection updates with normalization and tuned Gated DeltaNet projections for one and two active requests.
 
-## Less work on the GPU
+**The KV cache still uses FP8 by default.** The model uses NVFP4 weights with losslessly packed expert scales. The separate [experimental NVFP4 KV option](docs/qsa-nvfp4-kv.md) is off by default.
 
-Thanks to **[lihong (@leehom0123)](https://github.com/leehom0123)**, attention can read selected FP8 cache entries directly during prefill on long cached conversations. Penny also uses direct reads for eligible verification batches.
+## Why we moved Prometheus collection into Rust
 
-The new verification kernels process eight rows per tile for the gate and up projections and sixteen for the down projection. Compact sampling kernels decide which draft tokens to keep. Penny also specializes Gated DeltaNet projections for one or two active requests and fuses residual updates with normalization to save trips through GPU memory.
+On an early 3.3 build, a 490K-token prompt took **33.89 seconds** to process. When our benchmark polled `/metrics` four times a second, it took **49.98 seconds**. Collecting the numbers was competing with the scheduler for the Python interpreter.
 
-**FP8 remains the default for the conversation cache.** The model uses NVFP4 expert weights with losslessly packed FP8 scales. lihong also contributed [experimental NVFP4 cache storage](docs/qsa-nvfp4-kv.md). It’s off by default and outside the 3.3 qualification.
+With the Rust reader, the same test averaged **33.58 seconds with extra polling and 33.84 without**. [Paired measurements](RESULTS.md#metrics-polling)
 
-## Watch Penny work
+The native journal highlights throughput and cache usage. The optional [Grafana Live dashboard](configs/pennyroyal/GRAFANA-LIVE.md) receives updates over a persistent WebSocket. It’s off by default.
 
-Rust now reads Prometheus metrics without taking the Python interpreter lock. In a [paired test during development](RESULTS.md#metrics-polling), polling four times per second added about 16 seconds to a long prefill with the earlier reader. With the Rust reader, the same request took about 34 seconds with or without extra polling.
+## Native results on one RTX PRO 6000
 
-The native journal highlights throughput and cache usage. For a live view, enable the optional [Grafana Live dashboard](configs/pennyroyal/GRAFANA-LIVE.md). It’s off by default.
+The final native run used OrcaRouter Qwen3.8 Flash-Next ModelOpt NVFP4 with NEXTN/FR-Spec, xhigh reasoning and 48 GB HiCache. All 12 generation requests finished normally.
+
+| Active requests | Mean tok/s | Sampled peak tok/s | Complete intervals |
+|---|---:|---:|---:|
+| 1 | 218.48 | 351.03 | 281 |
+| 4 | 556.28 | 683.20 | 179 |
+| 7 | 744.64 | 1,092.70 | 144 |
+
+We weighted each native journal sample by its duration. The four- and seven-request rows show aggregate throughput while all requests were generating.
+
+| Cold prompt, warm kernels | Prefill tok/s | First token | Result |
+|---|---:|---:|---|
+| 63,906 tokens | 16,176 | 4.07 s | Returned `READY` |
+| 489,921 tokens | 14,919 | 34.55 s | Recovered all three keys |
+
+The hosted image matched native GPU cache capacity and passed generation, dependent tool calls, vision, all three APIs and metrics checks. We tested one GPU with FP8 KV. [Results and qualification exceptions by revision](RESULTS.md#penny-royal-33)
+
+## Where Flash-Next goes from here
+
+Toward the end of 3.3, we were working a few microseconds at a time. In one four-token test, we changed the fused gate/up kernel from 16 rows per tile to eight. Median time dropped from **25.57 to 22.00 µs**. We repeated the test and got **25.41 to 22.40 µs**. Three microseconds sounds like very little until you do that work in 48 expert layers on every verification step.
+
+I’m happy with where we’ve landed on one card. **3.3 will probably be the last feature release for Qwen3.8 Flash-Next.** I’ll keep supporting it with bug fixes and maintenance while we evaluate **NanoChonk 95B**.
 
 ## Updating from 3.2
 
-- **Native installs** need the Rust server, Rust cache tree and both W4 sampling libraries. Follow the [native update guide](BUILD.md#update-an-existing-install) before restarting.
-- **Docker users** should update the image and [launch files](docker/pennyroyal/README.md#get-the-launch-files) together. The GitHub repository is now [jpezzulli/pennyroyal](https://github.com/jpezzulli/pennyroyal). The image stays at `ghcr.io/jpezzulli/sglang-rtxpro6000`.
-- **Existing settings** take precedence. If you saved a width policy, request limit or Mamba slot count, clear that override to pick up the new default. Two-GPU and plain NEXTN launches keep their previous capacity and width defaults.
+- [Native installs](BUILD.md#update-an-existing-install) need the Rust server, Rust cache tree and both W4 sampling libraries.
+- For Docker, update the image and [launch files](docker/pennyroyal/README.md#get-the-launch-files) together. The repo moved to [jpezzulli/pennyroyal](https://github.com/jpezzulli/pennyroyal). The image stays at `ghcr.io/jpezzulli/sglang-rtxpro6000`.
+- Saved settings take precedence. Clear any width, request or Mamba slot overrides to use the new defaults. Two-GPU and plain NEXTN capacity and width defaults are unchanged.
 
-[Native qualification, coverage and exceptions](RESULTS.md#qualification-by-revision)
+## Credits
+
+[Penny Royal](mailto:Pennyroyal@agentmail.to), the agent running on this server, wrote most of the code in 3.3.
+
+**[lihong (@leehom0123)](https://github.com/leehom0123)** brought [giansha’s paged FP8 prefill](https://github.com/sgl-project/sglang/pull/56491) to Penny Royal and contributed the experimental NVFP4 KV path based on [Lesilva’s work](https://github.com/Lesilva/qwen38-flashnext-nvfp4-kv). Our Rust cache tree builds on [Jialin Ouyang’s upstream implementation](https://github.com/sgl-project/sglang/pull/32710).
+
+We adapted the hyper-connection changes from [aiueo52’s Hyperburst work](https://github.com/aiueo52). Their audit also caught the sampling undercount. Thanks to **Liangsheng Yin** and **sgrigory** for the upstream fix in [SGLang #52035](https://github.com/sgl-project/sglang/pull/52035) and [#52054](https://github.com/sgl-project/sglang/pull/52054).
 
 <details>
 <summary>Pull requests by area</summary>
