@@ -2,18 +2,24 @@
 
 ## Evidence scope
 
-Penny Royal 3.3.0 supports **Qwen3.8 Flash-Next ModelOpt NVFP4** on RTX PRO
+Penny Royal 3.3.1 supports **Qwen3.8 Flash-Next ModelOpt NVFP4** on RTX PRO
 6000 Blackwell with native NEXTN and FR-Spec. Use the
 checkpoint files in their original distributed shard layout; user-repacked
 checkpoints are outside the supported configuration. The [release
-record](release-3.3.json) names the image identity.
+record](release-3.3.1.json) names the image identity.
 
 | Configuration | What we checked |
 |---|---|
 | One GPU, FR-Spec (`next`) | [December 18 native checks](RESULTS.md#qualification-by-revision) covered retrieval, cache reuse, Chat, Responses, Messages and vision. The [December 19 container check](release-3.3.json) also covered dependent tools. |
 | Two GPUs (TP2) | We checked the launch settings on CPU. [Community GPU results](COMMUNITY-RESULTS.md#flash-next-on-two-gpus) cover the earlier test image, 3.2.1 and 3.2.2. |
 
-The December 18 focused run used xhigh reasoning and 48 GB of HiCache. The December 19 container check used the defaults of medium reasoning and 32 GB. Both explicitly disabled NIXL.
+The 3.3.0 native run used xhigh reasoning and 48 GB of HiCache. The 3.3.0
+container used medium reasoning and 32 GB. Both explicitly disabled NIXL.
+
+[3.3.1](RELEASE_NOTES_3.3.1.md) corrects the stateless Responses API. We tested
+Codex 0.179.0 with streaming, a follow-up and a local shell tool. The server
+accepts the encrypted-reasoning include but returns no encrypted content.
+Hosted OpenAI web search remains unsupported.
 
 ## Images in chat
 
@@ -135,7 +141,7 @@ a change to a particular optimization.
 ## Reproducibility
 
 The [native build](BUILD.md) and [prebuilt image](docker/pennyroyal/README.md)
-need a compatible driver and separately downloaded model files. The [release record](release-3.3.json) lists the image digest and the package checks against the December 18 native environment.
+need a compatible driver and separately downloaded model files. The [release record](release-3.3.1.json) lists the image digest and the package checks against the December 19 native environment.
 
 For a repeatable setup, record your checkpoint revision, launch settings,
 GPU configuration and the source commit or image digest.

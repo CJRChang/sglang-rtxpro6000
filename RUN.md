@@ -150,6 +150,29 @@ finish or cancel them through the protocol; terminal signals do not exercise
 normal request cleanup. If you set a custom `SERVED_MODEL_NAME` alias, replace
 `"model":"pennyroyal"` above with the exact id that `/v1/models` reports.
 
+### Check Codex compatibility
+
+For a quick check after upgrading from 3.3.0, send the two options that
+previously caused HTTP 400. Adjust the address and model alias if needed.
+
+```bash
+curl -fsS http://localhost:8001/v1/responses \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "model": "pennyroyal",
+    "input": "Reply with the single word READY.",
+    "store": false,
+    "reasoning": {"effort": "none"},
+    "max_output_tokens": 32,
+    "client_metadata": {"test": "codex"},
+    "include": ["reasoning.encrypted_content"]
+  }'
+```
+
+Expect a completed response. The server does not echo `client_metadata`
+or return encrypted reasoning. Codex can use client-provided tools.
+Hosted OpenAI web search remains unsupported.
+
 ## Host memory and first start
 
 Allow **32 GB** of host memory for HiCache at the default setting, plus
@@ -189,7 +212,7 @@ your `.env` file using the [host configuration reference](CONFIGURATION.md#host-
 
 ## Startup checks
 
-- Look for **Penny Royal 3.3.0** and the source revision in the banner.
+- Look for **Penny Royal 3.3.1** and the source revision in the banner.
 - Check the GPU count, width policy, request limit and Mamba slots.
 - Check the actual GPU KV allocation and the host pool sizes. Both the
   target and draft use FP8 E4M3 KV by default.

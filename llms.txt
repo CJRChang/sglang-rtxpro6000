@@ -2,10 +2,10 @@
 
 > Penny Royal serves Qwen3.8 Flash-Next ModelOpt NVFP4 with the native NEXTN head and FR-Spec on NVIDIA RTX PRO 6000 Blackwell. Use the original checkpoint shard layout. Flash-Next remains supported. NanoChonk 95B is under evaluation.
 
-## Run Penny Royal 3.3.0
+## Run Penny Royal 3.3.1
 
-- [Current release](https://github.com/jpezzulli/pennyroyal/releases/tag/pennyroyal-v3.3.0) · [3.3 release notes](RELEASE_NOTES_3.3.md) · [Source, image digest and validation](release-3.3.json)
-- [Container guide](docker/pennyroyal/README.md) covers `ghcr.io/jpezzulli/sglang-rtxpro6000:v3.3.0`, matching launch files and persistent mounts. The GitHub repository moved to [jpezzulli/pennyroyal](https://github.com/jpezzulli/pennyroyal). The GHCR path is unchanged.
+- [Current release](https://github.com/jpezzulli/pennyroyal/releases/tag/pennyroyal-v3.3.1) · [3.3.1 release notes](RELEASE_NOTES_3.3.1.md) · [Source, image digest and validation](release-3.3.1.json)
+- [Container guide](docker/pennyroyal/README.md) covers `ghcr.io/jpezzulli/sglang-rtxpro6000:v3.3.1`, matching launch files and persistent mounts. The GitHub repository moved to [jpezzulli/pennyroyal](https://github.com/jpezzulli/pennyroyal). The GHCR path is unchanged.
 - [Native build](BUILD.md) and [upgrade](BUILD.md#update-an-existing-install) cover the CUDA 13.4 build, FlashInfer, Rust HTTP server, Rust cache tree and both W4 sampling libraries. Refresh native extensions before restarting.
 - [Native launch](RUN.md), [guided setup](CONFIGURE.md) and [configuration reference](CONFIGURATION.md) cover model paths, GPUs, settings and API checks.
 
@@ -17,7 +17,11 @@ Two-GPU FR-Spec uses the model’s default scales and 0.94. It retains the tiere
 
 The only 3.3 profile is `next`. Both GPU configurations use strict thinking. The [3.2.2 release](https://github.com/jpezzulli/pennyroyal/releases/tag/pennyroyal-v3.2.2) retains the previous launchers for full-vocabulary drafting, 27B and DFlash2.
 
-## 3.3 qualification
+## 3.3.1 Codex compatibility
+
+The stateless Responses API accepts `client_metadata` without forwarding it and accepts the `reasoning.encrypted_content` include without returning encrypted reasoning. Normal `metadata` is preserved. Hosted web search remains unsupported. The native Codex 0.179.0 check covered streaming, conversation recall and shell tool execution. From 3.3.0, rebuild the Rust HTTP module or switch to the 3.3.1 image.
+
+## 3.3.0 qualification
 
 The [December 18 native check](RESULTS.md#penny-royal-33) on `50338b41558` used one 96 GB RTX PRO 6000, FR-Spec, fixed W4, xhigh reasoning and 48 GB HiCache. The GPU held 1,513,408 KV tokens. Native mean / sampled peak in tok/s was 218.48 / 351.03 for one request, 556.28 / 683.20 across four and 744.64 / 1,092.70 across seven. Concurrent rates are full-batch aggregates.
 

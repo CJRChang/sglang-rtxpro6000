@@ -1,5 +1,13 @@
 # Penny Royal release history
 
+## 3.3.1 — Codex compatibility
+
+The Rust Responses API accepts the two fields that blocked Codex before
+generation in 3.3.0. Codex 0.179.0 passed streaming, conversation recall
+and a shell tool round trip on the native server.
+
+[Update instructions](RELEASE_NOTES_3.3.1.md#update) · [Release record](release-3.3.1.json)
+
 ## 3.3 — Rust serving and 1.51 million GPU cache tokens on one card
 
 The only launch profile is `next`, with native NEXTN, FR-Spec and strict

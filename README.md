@@ -13,6 +13,8 @@ Run long conversations, coding agents, and tool-heavy workflows on one NVIDIA RT
 
 [Build and launch](#build-and-launch) · [Performance](#performance) · [Qualification](#qualification) · [Backends](BACKENDS.md) · [Documentation](#documentation)
 
+**[3.3.1 fixes Codex compatibility](RELEASE_NOTES_3.3.1.md).** If the first message fails with HTTP 400 on `client_metadata` or `reasoning.encrypted_content`, [rebuild the native Rust server](BUILD.md#update-an-existing-install) or [update the container](docker/pennyroyal/README.md#start-and-verify).
+
 ## What's new in 3.3
 
 - **Rust serving and cache management.** Chat Completions, Responses and Anthropic Messages now run through an embedded Rust server. When an agent sends its history back after a tool call, Penny can reuse token IDs and cached model state.
@@ -22,7 +24,7 @@ Run long conversations, coding agents, and tool-heavy workflows on one NVIDIA RT
 
 **3.3 is probably the last feature release for Qwen3.8 Flash-Next.** We’re down to [shaving a few microseconds off individual kernels](RELEASE_NOTES_3.3.md#where-flash-next-goes-from-here). I’ll keep maintaining Flash-Next and fixing bugs while we evaluate **NanoChonk 95B**.
 
-[3.3 release notes and upgrade steps](RELEASE_NOTES_3.3.md) · [3.2.2 notes](RELEASE_NOTES_3.2.2.md) · [All releases](https://github.com/jpezzulli/pennyroyal/releases)
+[3.3.1 update instructions](RELEASE_NOTES_3.3.1.md#update) · [3.3 release notes](RELEASE_NOTES_3.3.md) · [3.2.2 notes](RELEASE_NOTES_3.2.2.md) · [All releases](https://github.com/jpezzulli/pennyroyal/releases)
 
 <a id="performance-and-qualification"></a>
 <a id="performance-and-testing"></a>
@@ -152,7 +154,7 @@ over what was actually worth keeping.
 | Understand the FP8 and SSD options | [Online FP8](FP8.md) · [NVMe PLE](NVME-PLE.md) |
 | See measurements | [Results and history](RESULTS.md) · [Community reports](COMMUNITY-RESULTS.md) |
 | Read the implementation details | [Backends](BACKENDS.md) · [Memory and persistence](MEMORY-AND-PERSISTENCE.md) |
-| Check changes and source lineage | [3.3 notes](RELEASE_NOTES_3.3.md) · [Release record](release-3.3.json) · [History](CHANGES.md) · [Provenance](PROVENANCE.md) |
+| Check changes and source lineage | [3.3.1 notes](RELEASE_NOTES_3.3.1.md) · [Release record](release-3.3.1.json) · [History](CHANGES.md) · [Provenance](PROVENANCE.md) |
 | Check known issues | [Limitations](LIMITATIONS.md) · [Open issues](https://github.com/jpezzulli/pennyroyal/issues) |
 | Use an AI assistant for setup | [llms.txt](llms.txt) |
 

@@ -4,10 +4,10 @@ Build Penny Royal for Qwen3.8 Flash-Next ModelOpt NVFP4 and its native NEXTN
 head on RTX PRO 6000 Blackwell. Choose a [fresh install](#fresh-install) or
 [update an existing install](#update-an-existing-install).
 
-Install Penny Royal 3.3.0 from the `pennyroyal-v3.3.0` ref used below.
-[Release notes](RELEASE_NOTES_3.3.md) · [Release record](release-3.3.json)
+Install Penny Royal 3.3.1 from the `pennyroyal-v3.3.1` ref used below.
+[Release notes](RELEASE_NOTES_3.3.1.md) · [Release record](release-3.3.1.json)
 
-Penny Royal 3.3.0 uses four compiled modules. Set
+Penny Royal 3.3.1 uses four compiled modules. Set
 `SGLANG_BUILD_RUST_EXTS=_server` before the first editable install to
 build the Rust HTTP server. Two more scripts install the Rust cache tree
 and the pair of W4 sampling libraries. Both installation paths below include
@@ -37,7 +37,7 @@ Run this sequence in Bash. It creates a new checkout and Python environment,
 installs the build tools, then installs SGLang and its dependencies once:
 
 ```bash
-RELEASE_REF='pennyroyal-v3.3.0'
+RELEASE_REF='pennyroyal-v3.3.1'
 git clone https://github.com/jpezzulli/pennyroyal.git pennyroyal
 cd pennyroyal
 git fetch origin tag "$RELEASE_REF"
@@ -91,14 +91,14 @@ that; compiler paths can also be overridden.
 
 ## Update an existing install
 
-Use these instructions for 3.2.2, 3.2.1, 3.2.0 or 3.1.7. For older releases,
+Stop the server using this checkout and save any local edits. The commands
+assume your public remote is named `origin`. Run these common steps, then
+follow the section for your installed version. For releases older than 3.1.7,
 [start with a fresh environment](#fresh-install).
-
-Stop the server using this checkout and save any local edits before switching. The commands assume the public remote is named `origin`. Run the common steps below, then follow the section for your installed release. Every path into 3.3.0 finishes the same way: once its FlashInfer step is done, complete [Native extensions for the release](#native-extensions-for-the-release) to build the Rust tree core and the W4 sampler pair the launch needs, then restart.
 
 ```bash
 cd /path/to/pennyroyal
-RELEASE_REF='pennyroyal-v3.3.0'
+RELEASE_REF='pennyroyal-v3.3.1'
 git fetch origin tag "$RELEASE_REF"
 git switch --detach "$RELEASE_REF"
 source .venv/bin/activate
@@ -107,9 +107,25 @@ source scripts/pennyroyal/build-env.sh
 export SGLANG_BUILD_RUST_EXTS=_server   # the editable rebuild builds the Rust HTTP module
 ```
 
+### From 3.3.0
+
+Rebuild the Rust HTTP server in the same checkout and virtual environment.
+Checking out the tag alone leaves the old Responses handler installed.
+The common steps above select `_server`. Keep your existing FlashInfer build,
+Rust cache tree and W4 libraries.
+
+```bash
+uv pip install --no-build-isolation --no-deps --reinstall-package sglang -e python
+.venv/bin/python -c "import torch, sglang.srt.rust_extensions._server"
+```
+
+Restart with your existing settings. Look for **Penny Royal 3.3.1** and
+[check the Responses endpoint](RUN.md#check-codex-compatibility).
+You can skip the remaining build steps for this upgrade.
+
 ### From 3.2.2
 
-3.3.0 keeps the same FlashInfer `0.7.5.post1` pin and the same SM120 module a
+3.3.1 keeps the same FlashInfer `0.7.5.post1` pin and the same SM120 module a
 3.2.2 build already compiled, so no FlashInfer step is needed. What is new is
 the set of native modules a 3.2.2 build did not carry: rebuild the editable
 package so it picks up the Rust HTTP module (`SGLANG_BUILD_RUST_EXTS` was
@@ -168,13 +184,10 @@ Run `scripts/pennyroyal/flashinfer/install.py --check` with the environment’s 
 
 ### Native extensions for the release
 
-3.3.0 runs on four compiled native modules. With `SGLANG_BUILD_RUST_EXTS=_server`
-exported the editable install builds one of them, the Rust HTTP module. The two
-installers below build the other three: the Rust tree core, which the Flash-Next
-NEXTN launch requires, and the packaged W4 sampler pair, which serves the default
-single-GPU packed fixed-W4 recipe. Run them once, after the FlashInfer step and
-before any restart, on the checkout only. The fresh sequence above already runs
-them as its last step; on an update into 3.3.0, run them here.
+For upgrades from 3.2.2 or earlier, the editable install builds the Rust
+HTTP module. Run the following two installers for the Rust cache tree and
+the two W4 sampler libraries. A fresh installation already runs both.
+A working 3.3.0 installation can reuse those three modules.
 
 ```bash
 # The Rust tree core (mem_cache.so), then the W4 sampler pair
@@ -192,9 +205,8 @@ HTTP module is the editable install's own output:
 .venv/bin/python -c "import torch, sglang.srt.rust_extensions._server"
 ```
 
-Release 3.3.0 keeps the pinned FlashInfer `0.7.5.post1` family and the same fork
-patches above. Its native measurements were taken on CUDA 13.4.92; no numerical
-parity with the CUDA 13.3 releases before it is claimed.
+3.3.1 keeps the FlashInfer `0.7.5.post1` family and patches used by 3.3.0.
+The [3.3.0 performance measurements](RESULTS.md#penny-royal-33) used CUDA 13.4.92.
 
 Continue with [Restart Penny](#restart-penny).
 
@@ -369,10 +381,10 @@ These are the versions used for the release. A fresh native install can
 resolve newer versions of unpinned packages. Use the release container for
 the packaged environment.
 
-The December 18 [3.3 baseline](docker/pennyroyal/native-baseline.json)
+The December 19 [3.3.1 baseline](docker/pennyroyal/native-baseline.json)
 covers 232 native packages. The image excludes 14 development tools and adds
-`types-PyYAML`. All shared runtime pins match 3.2.2. The hosted image passed
-[all 233 package checks](release-3.3.json).
+`types-PyYAML`. All shared runtime pins match 3.3.0. See the
+[package checks](release-3.3.1.json).
 
 <a id="operator-tuning"></a>
 

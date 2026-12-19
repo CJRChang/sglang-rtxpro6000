@@ -111,7 +111,7 @@ the configurator does not offer it, and no measurement here covers it.
 These single-GPU FR-Spec runs used different settings.
 [December 18 results](RESULTS.md#penny-royal-33) · [December 11 results](RESULTS.md#penny-royal-322) · [December 3 results](RESULTS.md#penny-royal-32-december-3-2026)
 
-| Setting | Public default in 3.3.0 | December 11, 3.2.2 | December 3, 3.2.0 |
+| Setting | Public default in 3.3.1 | December 11, 3.2.2 | December 3, 3.2.0 |
 |---|---|---|---|
 | Expert scales | Packed | Packed | Model’s default scales |
 | Width policy | Fixed W4 | Adaptive | Adaptive |

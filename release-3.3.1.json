@@ -1,0 +1,102 @@
+{
+  "schema": "release-notes/3.3.1",
+  "version": "3.3.1",
+  "status": {
+    "is_draft": true,
+    "published": false,
+    "publication_approved": false,
+    "release_url": "https://github.com/jpezzulli/pennyroyal/releases/tag/pennyroyal-v3.3.1"
+  },
+  "source": {
+    "previous_release_tag": "pennyroyal-v3.3.0",
+    "previous_release_commit": "6695a87f3334fc6868dfbcb315429baa9ca27c95",
+    "native_qualified": "9be2daa398d82568cac74d54bd0e5c329a018a18",
+    "native_tree": "84a3817483d4eb1630f6d728aa2233e510dadba2",
+    "accepted": "2026-12-19",
+    "image_build_revision": "09c26d2a0320fdc4ab5605eee82b5d54dbb4167e",
+    "image_build_tree": "4676609ddf6e4d459c0840d55dfd58422fdd6ecb",
+    "release_tag": "pennyroyal-v3.3.1",
+    "dependency_baseline": {
+      "pins": "docker/pennyroyal/native-baseline.json",
+      "pins_sha256": "8fdc9330770df5baea31edf97768166d59d15ae5933ae97e4e16a62d6742879a",
+      "python": "3.12.13",
+      "platform": "linux-x86_64",
+      "inspected": "2026-12-19",
+      "native_distributions": 232,
+      "native_inventory_sha256": "b24f8b6f3d8b98953ea9478042b1ac03bf9751f1184f759b79780524130ebf22",
+      "qualification_editable_version": "0.5.24.dev885+gda294e3b3",
+      "native_only_development_tools": 14,
+      "image_only": [
+        "types-PyYAML==6.0.12.20260906"
+      ],
+      "shared_external_versions_changed": 0
+    },
+    "flashinfer": {
+      "distribution": "flashinfer_python[cu13]==0.7.5.post1",
+      "sm120_aot_module": "flashinfer/data/aot/fused_moe_120/fused_moe_120.so",
+      "sm120_aot_sha256": "5561e4cccf43bfc9a7ec40940b089beeeefbb769509603b9622f2c307e0904de"
+    }
+  },
+  "changes": [
+    "Accept client_metadata without sending it to the model or echoing it in Responses output.",
+    "Allow reasoning.encrypted_content in include without returning encrypted reasoning.",
+    "Preserve ordinary metadata and reject unknown parameters, other include values and unsupported hosted tools."
+  ],
+  "native_qualification": {
+    "date": "2026-12-19",
+    "source": "9be2daa398d82568cac74d54bd0e5c329a018a18",
+    "profile": "next",
+    "hardware": "RTX PRO 6000 Blackwell 96 GB",
+    "tp_size": 1,
+    "kv_dtype": "fp8_e4m3",
+    "gpu_kv_tokens": 1513408,
+    "host_kv_tokens": 2591680,
+    "responses_tests_passed": 43,
+    "reproduced_3_3_0_http_400": true,
+    "codex": {
+      "version": "0.179.0",
+      "streaming": true,
+      "follow_up_recall": true,
+      "shell_tool_execution": true,
+      "tool_result_consumed": true,
+      "hosted_web_search_supported": false
+    }
+  },
+  "release_checks": {
+    "version_banner": "Penny Royal 3.3.1 | source 09c26d2a03",
+    "setup_parity_and_workflow": {
+      "tests_passed": 307,
+      "subtests_passed": 280,
+      "skipped": 3,
+      "skip_reason": "Docker Compose CLI unavailable"
+    }
+  },
+  "reuse": {
+    "source_release": "pennyroyal-v3.3.0",
+    "measurements": "https://github.com/jpezzulli/pennyroyal/blob/pennyroyal-v3.3.0/RESULTS.md#penny-royal-33",
+    "measured_date": "2026-12-18",
+    "scope": "Inference, cache and model settings are unchanged. No new performance, full quality, TP2 hardware or NVMe campaign."
+  },
+  "container": {
+    "hosted": {
+      "source": "09c26d2a0320fdc4ab5605eee82b5d54dbb4167e",
+      "workflow": "https://github.com/jpezzulli/pennyroyal/actions/runs/50524818150",
+      "build_tag": "ghcr.io/jpezzulli/sglang-rtxpro6000:build-09c26d2a0320fdc4ab5605eee82b5d54dbb4167e",
+      "verification": "Pending hosted image verification."
+    }
+  },
+  "pull_requests": [
+    {
+      "number": 306,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/306",
+      "change": "Restore stateless Codex Responses compatibility",
+      "disposition": "open"
+    },
+    {
+      "number": 307,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/307",
+      "change": "Update version and image defaults and refresh package provenance",
+      "disposition": "open"
+    }
+  ]
+}
