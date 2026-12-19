@@ -106,7 +106,7 @@ it automatically.
 
 ### Inside the container
 
-Use the [3.2.2 launch files](docker/pennyroyal/README.md) with the matching
+Use the [3.3.0 launch files](docker/pennyroyal/README.md) with the matching
 image. It includes the required reader (`0.2.0+pennyroyal2`) in
 `/opt/pennyroyal/.ple-nvme`. This example keeps conversation caching in
 GPU and host memory while streaming the PLE table from NVMe.
@@ -123,7 +123,7 @@ docker run --rm --user "$(id -u):$(id -g)" \
   --volume /srv/models/RadixArk-Qwen3.8-Flash-Next-NVFP4:/models/RadixArk-Qwen3.8-Flash-Next-NVFP4:ro \
   --volume /srv/models/prepared:/models/prepared \
   --entrypoint /opt/pennyroyal/.venv/bin/python \
-  ghcr.io/jpezzulli/sglang-rtxpro6000:v3.2.2 \
+  ghcr.io/jpezzulli/sglang-rtxpro6000:v3.3.0 \
   /opt/pennyroyal/scripts/pennyroyal/prepare_ple_nvme.py \
     --source /models/RadixArk-Qwen3.8-Flash-Next-NVFP4 \
     --output /models/prepared/flash-next-ple
@@ -189,6 +189,9 @@ an SSD only if its I/O budget is sufficient. Sharing introduces possible
 contention; use separate fast local devices when predictable latency matters.
 
 ## Measured tradeoff
+
+The 3.3.0 release checks used RAM-backed PLE; every NVMe number below is
+dated evidence.
 
 In the v2.5.0 measurements, both modes retained 524,288-token context, the 824,384-token KV pool, page
 size 64, native NEXTN/FR-Spec graphs, 32 GiB HiCache and NIXL. These RAM/NVMe

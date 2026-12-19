@@ -2,16 +2,17 @@
 
 ## Evidence scope
 
-Penny Royal 3.2.2 supports **Qwen3.8 Flash-Next ModelOpt NVFP4** on RTX PRO
+Penny Royal 3.3.0 supports **Qwen3.8 Flash-Next ModelOpt NVFP4** on RTX PRO
 6000 Blackwell with the model’s native NEXTN prediction head. Use the
-checkpoint files in their original shard layout. User-repacked checkpoints
-are outside the supported configuration.
+checkpoint files in their original distributed shard layout; user-repacked
+checkpoints are outside the supported configuration. The [release
+record](release-3.3.json) names the image identity.
 
 | Configuration | What we checked |
 |---|---|
-| One GPU, FR-Spec (`next`) | The [December 11 native run](RESULTS.md#penny-royal-322) covered generation, prefill, retrieval, NIXL restore, dependent tool calls and vision on one 96 GB card. The [local and hosted images](release-3.2.2.json) passed cold and warm starts, generation and dependent tools with NIXL off. |
-| One GPU, full draft vocabulary (`next-plain`) | A maintained alternative. The 3.2.2 measurements above used FR-Spec. |
-| Two GPUs (TP2) | 3.2.2 launch and configuration checks ran on CPU. [Community GPU results](COMMUNITY-RESULTS.md#flash-next-on-two-gpus) cover the earlier test image and the 3.2.1 release. |
+| One GPU, FR-Spec (`next`) | The [December 18 focused native checks](RESULTS.md#penny-royal-33) at source `50338b41558` covered cold retrieval, host replay, Chat, Responses, Messages and vision at xhigh with the fixed-W4 7/36 pair and a 48 GB host tier, with NIXL explicitly disabled; a separate fresh-process check at `7e32f9f4b5f` restored a long prompt through NIXL FILE. The [December 19 hosted image check](release-3.3.json) covered dependent tools, the served APIs and vision with the public defaults — medium reasoning and the default 32 GB host budget — with NIXL explicitly disabled. [Qualification by revision](RESULTS.md#qualification-by-revision) is the record; the [3.2.2 checks](RESULTS.md#penny-royal-322) remain evidence for that release. |
+| One GPU, full draft vocabulary (`next-plain`) | A maintained alternative. The 3.3.0 measurements above used FR-Spec. |
+| Two GPUs (TP2) | 3.3.0 keeps the earlier two-GPU launch profile and adds no new GPU evidence. [Community GPU results](COMMUNITY-RESULTS.md#flash-next-on-two-gpus) cover the earlier test image and the 3.2.1 release. |
 | 27B and DFlash2 | Deprecated since 3.2. Older launchers and measurements remain available for [legacy setups](CONFIGURATION.md#legacy-profiles). |
 
 ## Memory and startup
@@ -22,8 +23,15 @@ are outside the supported configuration.
   for long prompts. Check the capacity reported at startup.
 - **Budget for the model as well as the cache.** The tested FP8 embedding
   table alone occupies 47.68 GiB of host RAM. The default 32 GB HiCache
-  budget is additional. Leave room for loading and the rest of the system.
+  budget is additional. The host Mamba pool is carved from that same
+  budget, not added on top: the December 18 run moved 6.77 GB onto it
+  inside the 48 GB tier. Leave room for loading and the rest of the system.
   [Sizing examples](MEMORY-AND-PERSISTENCE.md#planning-a-single-gpu-installation)
+- **The NEXTN recipes need the Rust serving parts.** These launches serve
+  through the compiled Rust HTTP frontend and run the cache tree in Rust.
+  The image and a complete build carry both, and a launch missing either
+  stops at startup. A buffer-only host cache mode is not supported on the
+  Rust tree, and the offline engine interface refuses the Rust frontend.
 - **Packed expert scales require one GPU.** Two-GPU FR-Spec uses the model’s
   default scales. The packed backend cannot use CPU weight offload, CUDA IPC
   weight caching or live weight updates.
@@ -34,7 +42,7 @@ are outside the supported configuration.
   writable across restarts.
 - **NVMe PLE** requires the matching reader and an immutable local snapshot.
   Invalid snapshots stop startup. If PLE and NIXL share a drive, they compete
-  for I/O. The 3.2.2 startup checks used RAM-backed PLE.
+  for I/O. The 3.3.0 startup checks used RAM-backed PLE.
   [SSD setup and earlier measurements](NVME-PLE.md)
 
 ## HiCache/NIXL
@@ -45,10 +53,21 @@ eviction, incomplete state or changed [namespace](MEMORY-AND-PERSISTENCE.md#repr
 can require recomputation. Keep an independent copy of any conversation you
 need to retain.
 
-The 3.2.2 **489,921-token retrieval** and **31,936-token disk restore** were
-separate checks. The first started cold. The second restored a 31,940-token
-prompt except for four tokens, with its Mamba state, after a process restart.
-The Docker restart checks exercised the model’s startup files with NIXL off.
+Both releases recorded a cold retrieval and a separate restore. For 3.3,
+the December 18 run at `50338b41558` cold-retrieved all three keys in
+**489,921 tokens**, and a separate fresh-process check at `7e32f9f4b5f`
+restored **31,936 of a 31,940-token prompt** through NIXL FILE with all keys.
+The December 11 3.2.2 checks at `0e1ce6eadcf` recorded the same pair, as
+[earlier results](RESULTS.md#penny-royal-322) show. The focused December 18
+run and the December 19 hosted image check each disabled NIXL explicitly;
+`NIXL=off` is an opt-out, not the default. The earlier Docker restart
+checks exercised the model’s startup files with NIXL off.
+
+The experimental NVFP4 KV cache is off and unqualified. It takes an explicit
+`--kv-cache-dtype nvfp4` with `SGLANG_QSA_NVFP4_KV=1`, runs only on SM120
+with the FlashInfer attention paths and a native draft that inherits the KV
+format, keeps the host tier in RAM only without the disk tier, and has no
+configurator selector. No measurement in this guide covers it.
 
 [Issue #217](https://github.com/jpezzulli/pennyroyal/issues/217)
 tracks a TP2 report of short or missing disk writes when the host Mamba
@@ -100,7 +119,7 @@ compaction.
 ## Performance interpretation
 
 Use the native **mean** to compare sustained generation. A sampled peak is
-the highest eligible reporting interval. At four or six requests the rate is
+the highest eligible reporting interval. At more than one request the rate is
 the aggregate across the full batch. Client time to first token, cold prefill,
 restored tokens and time spent running tools measure different parts of a
 request. [Measurement method](RESULTS.md#how-we-measure-current-penny-performance)
@@ -113,8 +132,12 @@ a change to a particular optimization.
 ## Reproducibility
 
 The [native build](BUILD.md) and [prebuilt image](docker/pennyroyal/README.md)
-need a compatible driver and separately downloaded model files. The 3.2.2
-package checks compared installed versions with the qualified host.
+need a compatible driver and separately downloaded model files. The qualified
+image is `ghcr.io/jpezzulli/sglang-rtxpro6000:v3.3.0`; the
+[release record](release-3.3.json) names the tested image index
+`sha256:03ebc6719194a22a38d25fa670844d0ac92331a4735704a45e8e091308b9d628`,
+and its package checks compared installed versions with the qualified
+December 18 host.
 For a repeatable setup, record your checkpoint revision, launch settings,
 GPU configuration and the source commit or image digest.
 
