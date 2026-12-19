@@ -6,25 +6,25 @@ It is **optional and open for testing**. The manual
 work without it. Please [report problems](https://github.com/jpezzulli/pennyroyal/issues)
 if you try it.
 
-The assistant asks about your model, GPU, paths and cache settings, shows your
-choices, then saves files and prints what to run. It does not download models,
+Setup asks for the checkpoint path, GPUs and cache settings. It shows your
+choices before saving and prints the command to run. It does not download models,
 install packages or start a server. Generated files work best with the matching
 runtime or image.
 
 ## Before you start
 
 Have Python 3 and a Penny Royal checkout. For native use, finish the
-[installation](BUILD.md) and download your checkpoints. For container use,
+[installation](BUILD.md) and download your checkpoint. For container use,
 prepare Docker/NVIDIA support and model/cache directories as described in the
 [container guide](docker/pennyroyal/README.md).
 
-The inference target is RTX PRO 6000 Blackwell at TP1 or TP2. A sidecar GPU
-can be selected for image preprocessing when present; CPU preprocessing is
-also available.
+Penny Royal 3.3 ships one profile, `next`. It runs Flash-Next ModelOpt NVFP4
+with the model’s native NEXTN head and FR-Spec on one or two RTX PRO 6000
+Blackwell GPUs. Setup shows the profile and goes straight to its settings.
 
 ## Native setup
 
-From the checkout:
+Run this from the checkout.
 
 ```bash
 ./configure-penny
@@ -32,7 +32,7 @@ From the checkout:
 
 Review the choices and save. Each save creates a **new timestamped configuration**
 and prints its check and launch commands. Run those exact commands so the
-new file is selected. For example, using the path printed by setup:
+new file is selected. Substitute the file path printed by setup.
 
 ```bash
 ./run-penny --config /path/to/the-new-file.env --check
@@ -49,7 +49,7 @@ saved configuration with `./run-penny --config /path/to/file.env --show-config`.
 ./configure-penny --container
 ```
 
-The default container image is `ghcr.io/jpezzulli/sglang-rtxpro6000:v3.2.2`. The image question sits in the advanced section as **which container image to start** (`PENNYROYAL_IMAGE`). Paste the full image reference from the container guide there to select the exact build before saving. [Container guide](docker/pennyroyal/README.md#start-and-verify)
+The default is `ghcr.io/jpezzulli/sglang-rtxpro6000:v3.3.0`. To pin a specific build, enter its full [image reference](docker/pennyroyal/README.md#start-and-verify) under **Advanced** (`PENNYROYAL_IMAGE`).
 
 Saving creates a **new timestamped folder** containing the host `run.sh`,
 startup/configuration files, and the saved settings. Use the printed command
@@ -72,83 +72,62 @@ and manage the files yourself. Restart the server to apply changed settings.
 
 ## What the settings mean
 
-- **Profile.** Choose `next` for Flash-Next with FR-Spec (the default) or `next-plain` for full-vocabulary NEXTN. The wizard also preserves previously saved [legacy profiles](CONFIGURATION.md#legacy-profiles).
-- **GPUs.** For two RTX PRO 6000 inference GPUs, enter `0,1` at the GPU prompt
-  and select `TP_SIZE=2` in advanced settings. List each device once. Native
-  setups also accept a list of distinct GPU UUIDs. An image-processing sidecar
-  needs its own entry if it runs outside the model ranks. For example, reserve
-  `0,1,2` for two model ranks and a sidecar on `cuda:2`.
-- **Expert scales.** One-GPU FR-Spec packs expert scales by default. Two-GPU
-  FR-Spec uses the model’s default FP8 expert scales. If a saved or exported
-  `PENNY_MOE_RUNNER_BACKEND=flashinfer_sm12x_nvfp4_penny` prevents a two-GPU
-  launch, clear it and regenerate the folder. The plain NEXTN recipe uses CUTLASS.
-- **Checking a container setup.** `--check` reads the device selection, rank
-  count and scale selector from the generated launch files. If the launcher
-  leaves the selector unset, it takes the value from your shell. If you change
-  the profile in your settings, regenerate the folder before launching it.
-  Saving checks the proposed settings and writes a new folder, leaving the old
-  one available. Device checks run offline. Confirm physical GPU IDs with
-  `nvidia-smi -L`.
-- **HiCache:** RAM prefix-cache size in decimal GB. Profile defaults are 32 GB
-  for Flash-Next and 96 GB for 27B. On either DFlash2 profile the draft keeps
-  its own host cache on top of that figure, so the saved number is not the whole
-  RAM bill.
-- **KV pool:** automatic on every profile — leave `MAX_TOTAL_TOKENS` blank and
-  the engine sizes the shared pool from the memory it profiles. A deliberate
-  cap is preserved and reaches the server on all four profiles; it must be
-  positive and aligned to the recipe's page size (64).
-- **NIXL:** optional disk-cache tier, on by default. Disabling it preserves GPU
-  and RAM caching.
-- **NIXL disk budget:** GiB. Zero means unlimited disk budget, **not disabled**.
-- **MTP width policy (`PENNY_MTP_POLICY`, the native-MTP profiles):** how wide
-  the draft blocks are by concurrency — `tiered` (the qualified default: block 8
-  at one running request, block 4 at two or more), `adaptive` (the v3.0.2 policy,
-  which may move between the two at one request) or `fixed-w4` (block 4 at every
-  concurrency). It is asked in the advanced section, it is saved like any other
-  setting, and one value picks both the bundled policy file and the launch width
-  that carries it. A container save writes your answer into the startup script's
-  settings block as `PENNY_MTP_POLICY=<choice>`, so the generated launch carries
-  its own policy with it. Nothing exported and nothing saved leaves the recipe's
-  qualified default in charge. The DFlash2 profiles have no such question: they
-  route their own widths and read nothing from this setting, so a value saved for
-  them changes nothing.
-- **PLE:** Flash-Next table placement in RAM or a prepared NVMe snapshot,
-  independent of whether NIXL is on.
-- **Shared image preprocessing cache (`PENNY_MM_PREPROCESS_CACHE_DIR` and
-  `PENNY_MM_PREPROCESS_CACHE_SIZE_MB`):** an opt-in directory the tokenizer
-  workers share, plus its MiB budget. Both questions are in the advanced section
-  and both default to off: pressing Enter on a fresh setup saves nothing and the
-  launch is what it always was. On a rerun Enter keeps a saved answer, so `none`
-  is the answer that switches it back off. A budget alone stays the existing
-  per-worker cache; a directory needs a positive budget, and it keeps the budget
-  it was made with, so a changed number needs a fresh directory. A container save
-  writes the pair into the startup script's settings block, the same way it writes
-  the width policy.
-- **Other settings:** model paths, ports, context/request capacity, reasoning,
-  and the existing WSL2 host-memory workaround.
+| Setting | One GPU | Two GPUs |
+|---|---|---|
+| GPUs | `0` | `0,1` and `TP_SIZE=2` in Advanced |
+| Expert scales | Packed | Model’s default scales |
+| Verification policy | `fixed-w4` | `tiered` |
+| Active requests / device Mamba slots | 7 / 36 | 4 / 24 |
+| Host cache | 32 GB | 32 GB |
 
-For the full explanations, use [CONFIGURATION.md](CONFIGURATION.md),
-[RUN.md](RUN.md), [FP8.md](FP8.md) and [NVME-PLE.md](NVME-PLE.md). Accepted
-kernel selection is automatic; users do not need a menu of internal
-optimization flags.
+Check the GPU IDs with `nvidia-smi -L`. For two GPUs, clear any saved
+`PENNY_MOE_RUNNER_BACKEND=flashinfer_sm12x_nvfp4_penny` selection. Packed
+scales require one GPU. Strict thinking stays on across both GPU counts
+and all [width policies](CONFIGURATION.md#speculation-width-policy).
+
+- Leave `MAX_TOTAL_TOKENS` blank for automatic GPU cache sizing. A manual
+  cap must be a positive multiple of 64.
+- HiCache uses decimal GB of **system RAM**. The RAM-backed PLE embedding
+  table uses about 48 GiB more. You can move [PLE to NVMe](NVME-PLE.md)
+  independently of the conversation cache.
+- NIXL saves conversation state to disk by default. Its optional budget
+  uses GiB. Zero removes the byte cap. Choose `NIXL=off` to disable disk
+  caching and keep the GPU and RAM tiers.
+- [Grafana Live](configs/pennyroyal/GRAFANA-LIVE.md) is optional. In
+  Advanced, enter the push URL and the path to the token file. Enter
+  `none` for the destination to clear a saved pair.
+- The Rust chat server accepts [inline PNG and JPEG images](LIMITATIONS.md#images-in-chat).
+  The Python preprocessing options do not control the Rust image cache.
+
+See the [configuration reference](CONFIGURATION.md) for setting names,
+override rules and cache effects.
 
 <a id="update-the-setup-files"></a>
 
 ## Updating the setup files
 
-The [standalone 3.2.1 configurator update](https://github.com/jpezzulli/pennyroyal/tree/a7ba2e33bace9b2426781a744eb59a25637ebf3e) adds the two-GPU preflight and works with the 3.2.1 runtime and image. For other runtime versions, use their matching setup files.
-Keep the configuration you currently use, generate a new one with the new
-checkout, and use its printed command when you are ready to switch.
+Use the [3.3 checkout](BUILD.md#update-an-existing-install) and the
+[matching container files](docker/pennyroyal/README.md#get-the-launch-files).
+Existing `next` and `container:next` settings are accepted. Clear saved
+`PENNY_MTP_POLICY`, `MAX_RUNNING_REQUESTS` and `MAX_MAMBA_CACHE_SIZE` values
+to adopt the defaults above. An explicit image pin survives a save, so
+update or remove `PENNYROYAL_IMAGE` before regenerating a Docker folder.
 
-An explicit `PENNYROYAL_IMAGE` pin survives each save. Update it before you
-regenerate the folder, or remove the pin to follow the new default. Keep the
-setup files and image on the same release. Each save writes a new folder
-and leaves your existing files in place.
+If your file selects `27b`, `next-dflash2` or `next-plain`, setup stops
+and leaves the file untouched. Start a fresh setup with a supported
+Flash-Next checkpoint or keep the [3.2.2 release](https://github.com/jpezzulli/pennyroyal/releases/tag/pennyroyal-v3.2.2)
+and its matching files. Check for an exported `PENNYROYAL_PROFILE` if a
+retired name appears when no profile is saved.
 
-The mounted FR-Spec startup script skips the optional loading helper if an
-older image lacks it. A feature you explicitly enable can still fail on an
-older image. For example, the shared image preprocessing cache requires
-3.1.6 or newer.
+To check a generated Docker folder, use its saved settings path.
+
+```bash
+./configure-penny --container --check --config /path/to/saved.env
+```
+
+The command checks the actual generated startup file. If it is missing or
+the folder selects a retired launcher, regenerate the folder before use.
+Editing the settings file alone leaves the old launch files in place.
 
 <!-- Compatibility anchors for earlier versions of this guide. -->
 <a id="configure-pennyroyal-with-configure-penny"></a>

@@ -104,8 +104,8 @@ on both GPU configurations.
 | Two | `tiered` verifies eight tokens for one request and four for two or more | 4 | 24 |
 
 For two GPUs, pass `--gpu 0,1` to `run.sh` and set `TP_SIZE=2` in the startup file.
-With Compose, expose both GPU IDs in the device reservation and set `TP_SIZE=2`
-in `.env`.
+`TP_SIZE` does not grant GPU access. With Compose, set `device_ids: ["0", "1"]`
+in the device reservation and `TP_SIZE=2` in `.env`.
 
 Leave `PENNY_MTP_POLICY` blank to use the default for your GPU count. You
 can also select `adaptive`, which chooses four or eight tokens at one request
