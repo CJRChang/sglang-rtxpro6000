@@ -123,7 +123,7 @@ These single-GPU FR-Spec runs used different settings.
 | PLE table placement | RAM | RAM | RAM |
 
 The December 18 source run used the release settings with xhigh reasoning and
-a 48 decimal GB host tier, and the December 19 candidate image check used the public
+a 48 decimal GB host tier, and the December 19 container check used the public
 defaults of medium reasoning and the 32 GB host budget. Both disabled NIXL
 explicitly; the disk tier stays on by default. Both sized 1,513,408 GPU KV
 tokens.

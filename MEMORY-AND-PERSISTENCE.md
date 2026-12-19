@@ -69,13 +69,13 @@ switching back. Packing made room for **201,408 more tokens (+17.75%)**.
 | One 96 GB RTX PRO 6000, packed scales | Request / Mamba slots | HiCache | Shared GPU KV tokens |
 |---|---:|---:|---:|
 | [December 18 native run](RESULTS.md#penny-royal-33), fixed W4, xhigh | 7 / 36 | 48 GB, host Mamba share 11.34 GB | 1,513,408 |
-| [December 19 candidate image](release-3.3.json), fixed W4, NIXL off | 7 / 36 | 32 GB | 1,513,408 |
+| [December 19 container](release-3.3.json), fixed W4, NIXL off | 7 / 36 | 32 GB | 1,513,408 |
 | [December 11 native run](RESULTS.md#penny-royal-322), adaptive width | 6 / 36 | 37 GB | 1,335,936 |
 | [Local and hosted images](release-3.2.2.json), tiered width with NIXL off | 4 / 24 | 32 GB | 1,386,880 cold, 1,386,752 warm |
 
 These are measured allocations. The launches used different settings. On the
 host side, the December 18 tier stored **2,591,680 tokens** and **193 host
-Mamba slots** within its 48 GB budget, and the December 19 candidate launch with the
+Mamba slots** within its 48 GB budget, and the December 19 container launch with the
 default 32 GB tier stored **2,046,912 tokens**. Both of those checks turned
 the disk tier off; `NIXL=off` is an opt-out, not the default. To
 adjust concurrency, see the [six-request example](RUN.md#optional-six-request-flash-next-profile)
@@ -165,7 +165,7 @@ plus Mamba state from NIXL FILE and returned all three keys
 [qualification by revision](RESULTS.md#qualification-by-revision)). The
 December 11 3.2.2 checks at `0e1ce6eadcf` recorded the same pair against two
 different prompts ([earlier results](RESULTS.md#penny-royal-322)). The focused December 18 run
-and the December 19 candidate image check each disabled NIXL explicitly;
+and the December 19 container check each disabled NIXL explicitly;
 `NIXL=off` is an opt-out, not the default. The 3.2.2 local and hosted images
 both reused startup files with NIXL off.
 

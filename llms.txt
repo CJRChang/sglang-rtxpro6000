@@ -21,7 +21,7 @@ The only 3.3 profile is `next`. Both GPU configurations use strict thinking. The
 
 The [December 18 native check](RESULTS.md#penny-royal-33) on `50338b41558` used one 96 GB RTX PRO 6000, FR-Spec, fixed W4, xhigh reasoning and 48 GB HiCache. The GPU held 1,513,408 KV tokens. Native mean / sampled peak in tok/s was 218.48 / 351.03 for one request, 556.28 / 683.20 across four and 744.64 / 1,092.70 across seven. Concurrent rates are full-batch aggregates.
 
-Cold prompts with warm kernels reached first token in 4.07 s at 63,906 tokens and 34.55 s at 489,921 tokens. All three keys were correct. The December 19 candidate image matched native GPU KV capacity and passed generation, tool, vision, API and metrics checks. [Qualification by revision](RESULTS.md#qualification-by-revision) · [Limitations](LIMITATIONS.md)
+Cold prompts with warm kernels reached first token in 4.07 s at 63,906 tokens and 34.55 s at 489,921 tokens. All three keys were correct. The December 19 container matched native GPU KV capacity and passed generation, tool, vision, API and metrics checks. [Qualification by revision](RESULTS.md#qualification-by-revision) · [Limitations](LIMITATIONS.md)
 
 ## 3.2.2 qualification
 

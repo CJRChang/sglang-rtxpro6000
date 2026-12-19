@@ -351,7 +351,7 @@
       "source": "d0a6793f592e44b72cd9636e4e031c1cec9c1a1e",
       "workflow": "https://github.com/jpezzulli/pennyroyal/actions/runs/50497154108",
       "build_tag": "ghcr.io/jpezzulli/sglang-rtxpro6000:build-d0a6793f592e44b72cd9636e4e031c1cec9c1a1e",
-      "verification": "Hosted build and registry checks passed. The image passed CPU checks on the target host. GPU serving verification is pending.",
+      "verification": "Registry digest and CPU package checks passed. The exact image passed single-GPU serving checks on December 19.",
       "index_digest": "sha256:0370ea985db615847e4c16eefe58a310435bb4fc26d0fa977d14c46f37b221e4",
       "image": "ghcr.io/jpezzulli/sglang-rtxpro6000@sha256:0370ea985db615847e4c16eefe58a310435bb4fc26d0fa977d14c46f37b221e4",
       "linux_amd64_manifest": "sha256:befa9a2ac3dccfb1d05c41e5cf465d03b22be0595716e1ffcfbc0369d4fd43e0",
@@ -390,6 +390,47 @@
           "adaptive"
         ],
         "cases_passed": 6
+      },
+      "tp1_default_smoke": {
+        "date": "2026-12-19",
+        "hardware": "RTX PRO 6000 Blackwell 96 GB",
+        "model": "OrcaRouter Qwen3.8 Flash-Next ModelOpt NVFP4",
+        "profile": "next",
+        "scale_mode": "packed",
+        "mtp_policy": "fixed-w4",
+        "strict_thinking": true,
+        "mem_fraction_static": 0.97,
+        "max_requests": 7,
+        "mamba_slots": 36,
+        "hicache_gb": 32,
+        "nixl": "off",
+        "stall_diagnostics": false,
+        "kv_dtype": "fp8_e4m3",
+        "gpu_kv_tokens": 1513408,
+        "host_kv_tokens": 2046912,
+        "packed_entries_written": 48,
+        "lan_reply": "READY",
+        "dependent_tool_calls": [
+          "lookup_customer",
+          "list_orders"
+        ],
+        "vision_passed": true,
+        "apis": [
+          "Chat Completions with token IDs",
+          "Responses",
+          "Anthropic Messages",
+          "Anthropic count_tokens",
+          "Prometheus"
+        ],
+        "loaded_modules": [
+          "_server",
+          "mem_cache",
+          "compact_air",
+          "compact_chain"
+        ],
+        "init": true,
+        "stop_timeout_s": 120,
+        "stop_elapsed_s": 13
       }
     }
   },

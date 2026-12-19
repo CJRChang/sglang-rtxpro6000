@@ -10,10 +10,10 @@ record](release-3.3.json) names the image identity.
 
 | Configuration | What we checked |
 |---|---|
-| One GPU, FR-Spec (`next`) | [December 18 native checks](RESULTS.md#qualification-by-revision) covered retrieval, cache reuse, Chat, Responses, Messages and vision. The [December 19 candidate image check](release-3.3.json) also covered dependent tools. |
+| One GPU, FR-Spec (`next`) | [December 18 native checks](RESULTS.md#qualification-by-revision) covered retrieval, cache reuse, Chat, Responses, Messages and vision. The [December 19 container check](release-3.3.json) also covered dependent tools. |
 | Two GPUs (TP2) | We checked the launch settings on CPU. [Community GPU results](COMMUNITY-RESULTS.md#flash-next-on-two-gpus) cover the earlier test image and 3.2.1. |
 
-The December 18 focused run used xhigh reasoning and 48 GB of HiCache. The December 19 candidate image check used the defaults of medium reasoning and 32 GB. Both explicitly disabled NIXL.
+The December 18 focused run used xhigh reasoning and 48 GB of HiCache. The December 19 container check used the defaults of medium reasoning and 32 GB. Both explicitly disabled NIXL.
 
 ## Images in chat
 
@@ -65,7 +65,7 @@ the December 18 run at `50338b41558` cold-retrieved all three keys in
 restored **31,936 of a 31,940-token prompt** through NIXL FILE with all keys.
 The December 11 3.2.2 checks at `0e1ce6eadcf` recorded the same pair, as
 [earlier results](RESULTS.md#penny-royal-322) show. The focused December 18
-run and the December 19 candidate image check each disabled NIXL explicitly;
+run and the December 19 container check each disabled NIXL explicitly;
 `NIXL=off` is an opt-out, not the default. The earlier Docker restart
 checks exercised the model’s startup files with NIXL off.
 

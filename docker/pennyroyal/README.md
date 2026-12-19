@@ -138,8 +138,12 @@ IMAGE='ghcr.io/jpezzulli/sglang-rtxpro6000:v3.3.0'
 
 For Compose, set `PENNYROYAL_IMAGE` to the same reference.
 
-For a reproducible deployment, use the full image reference from the
-[release record](../../release-3.3.json) in place of the version tag.
+To pin the [image tested on the RTX PRO 6000](../../release-3.3.json),
+use this reference in place of the version tag.
+
+```text
+ghcr.io/jpezzulli/sglang-rtxpro6000@sha256:0370ea985db615847e4c16eefe58a310435bb4fc26d0fa977d14c46f37b221e4
+```
 
 The script runs `docker run` in the foreground and shows the server logs.
 Docker pulls the image if needed. Wait for API readiness, then check it from
