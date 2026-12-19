@@ -1538,7 +1538,14 @@ pub(in crate::api_server) async fn unary_chat(
             parallel_tool_calls,
         )
         .await;
-        let finish_reason = if tool_calls.is_some() {
+        // The public `stop` also covers scheduler fallbacks. Promote only native stops.
+        let finish_reason = if tool_calls.is_some()
+            && output
+                .finish_reason
+                .as_ref()
+                .and_then(FinishReason::kind_name)
+                == Some("stop")
+        {
             Some(OpenAIFinishReason::ToolCalls)
         } else {
             finish_reason
@@ -2203,9 +2210,10 @@ mod tests {
     use crate::message::response::ChunkExtras;
     use crate::tokenizer_manager::wiring::{AbortSource, Senders, TmEvent};
     use axum::http::StatusCode;
+    use dynamo_parsers::ToolDefinition;
     use dynamo_protocols::types::{CreateChatCompletionRequest, Stop};
     use futures::StreamExt;
-    use serde_json::{Map, Value};
+    use serde_json::{Map, Value, json};
     use sglang_mm::driver::MAX_ITEMS_PER_REQUEST;
     use std::path::Path;
     use std::sync::Arc;
@@ -3439,6 +3447,71 @@ mod tests {
             value["usage"]["total_tokens"], 6,
             "the bill itself never changes"
         );
+    }
+
+    #[tokio::test]
+    async fn unary_chat_only_promotes_native_stops_with_tool_calls() {
+        let call = "<tool_call>\n<function=weather>\n<parameter=city>\nParis\n</parameter>\n\
+                    </function>\n</tool_call>";
+        let tool = ToolDefinition {
+            name: "weather".into(),
+            parameters: Some(json!({"type": "object", "properties": {"city": {"type": "string"}}})),
+            strict: None,
+        };
+
+        for (text, finish, expected) in [
+            (call, json!({"type": "stop"}), "tool_calls"),
+            ("Paris", json!({"type": "stop"}), "stop"),
+            (call, json!({"type": "length", "length": 16}), "length"),
+            (call, json!({"type": "content_filter"}), "content_filter"),
+            (call, json!({"type": "abort"}), "stop"),
+        ] {
+            let (choice, tx) = chat_submitted(0, "r0");
+            tx.send(ResponseItem::Done(ChunkEvent {
+                rid: "r0".into(),
+                text: text.into(),
+                finish_reason: Some(serde_json::from_value(finish.clone()).unwrap()),
+                ..Default::default()
+            }))
+            .await
+            .unwrap();
+
+            let response = unary_chat(
+                vec![choice],
+                AbortGuard::new_empty(senders()),
+                "chatcmpl-test".into(),
+                "model".into(),
+                1,
+                false,
+                Some("qwen3_coder".into()),
+                None,
+                Some(vec![tool.clone()]),
+                true,
+                None,
+                false,
+                false,
+                Vec::new(),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let value = body_json(response).await;
+            let choice = &value["choices"][0];
+            let message = &choice["message"];
+            if text == call {
+                let calls = message["tool_calls"].as_array().unwrap();
+                assert_eq!(calls.len(), 1);
+                assert_eq!(calls[0]["function"]["name"], "weather");
+                let arguments = calls[0]["function"]["arguments"].as_str().unwrap();
+                assert_eq!(
+                    serde_json::from_str::<Value>(arguments).unwrap(),
+                    json!({"city": "Paris"})
+                );
+            } else {
+                assert_eq!(message["content"], "Paris");
+                assert!(message["tool_calls"].is_null());
+            }
+            assert_eq!(choice["finish_reason"], expected, "native finish: {finish}");
+        }
     }
 
     #[tokio::test]
