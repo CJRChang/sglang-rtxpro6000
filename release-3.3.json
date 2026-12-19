@@ -1,0 +1,745 @@
+{
+  "schema": "release-notes/3.3",
+  "version": "3.3.0",
+  "status": {
+    "is_draft": true,
+    "published": false,
+    "publication_approved": false,
+    "release_url": "https://github.com/jpezzulli/pennyroyal/releases/tag/pennyroyal-v3.3.0"
+  },
+  "source": {
+    "previous_release_tag": "pennyroyal-v3.2.2",
+    "previous_release_commit": "da294e3b394c83af0280af3ee66874367be119e7",
+    "native_qualified": "50338b41558e54983a5a6aaf5753d603c460a5c0",
+    "accepted": "2026-12-18",
+    "accepted_note": "December 18 qualification used 50338b41558. The December 19 deployment and replacement image share the same source revision, with the single-profile launcher changes and unchanged inference code.",
+    "upstream_package_version": "0.5.24.dev885+gda294e3b3",
+    "image_build_revision": "d0a6793f592e44b72cd9636e4e031c1cec9c1a1e",
+    "image_build_tree": "90e45d1cd53fb07b9e502ed6557a324070dae2ab",
+    "release_tag": "pennyroyal-v3.3.0",
+    "dependency_baseline": {
+      "pins": "docker/pennyroyal/native-baseline.json",
+      "pins_sha256": "788e0bc15f5746840e890e0d3ccb7c841cfcf2ad1a369f10766f021582d23dcc",
+      "python": "3.12.13",
+      "platform": "linux-x86_64",
+      "inspected": "2026-12-18",
+      "native_distributions": 232,
+      "native_inventory_sha256": "b24f8b6f3d8b98953ea9478042b1ac03bf9751f1184f759b79780524130ebf22",
+      "qualification_editable_version": "0.5.24.dev885+gda294e3b3",
+      "native_only_development_tools": 14,
+      "image_only": [
+        "types-PyYAML==6.0.12.20260906"
+      ],
+      "shared_external_versions_changed": 0
+    },
+    "flashinfer": {
+      "distribution": "flashinfer_python[cu13]==0.7.5.post1",
+      "sm120_aot_module": "flashinfer/data/aot/fused_moe_120/fused_moe_120.so",
+      "sm120_aot_sha256": "5561e4cccf43bfc9a7ec40940b089beeeefbb769509603b9622f2c307e0904de"
+    }
+  },
+  "changes": [
+    "Ship only next with native NEXTN and FR-Spec. Enable strict thinking across GPU counts, policies and scale choices.",
+    "Serve Chat Completions, stateless Responses and Anthropic Messages through the embedded Rust server with tokenization, rendered-prefix reuse and image preprocessing.",
+    "Coordinate attention and Mamba state with a unified Rust radix tree and HiCache.",
+    "Collect Prometheus metrics in Rust and offer optional Grafana Live publishing.",
+    "Share the draft vocabulary before automatic KV sizing, reuse prefill buffers and reduce projection workspaces.",
+    "Read selected FP8 KV slots directly and optimize packed expert verification, hyper-connections, Gated DeltaNet and W4 sampling.",
+    "Preserve literal image markers alongside real images in Chat (#243)."
+  ],
+  "defaults_and_policy": {
+    "tp1_frspec": {
+      "scale_mode": "packed",
+      "kv_dtype": "fp8_e4m3",
+      "mtp_policy": "fixed-w4",
+      "max_requests": 7,
+      "mamba_slots": 36,
+      "mem_fraction_static": 0.97,
+      "kv_sizing": "automatic",
+      "per_request_context": 524288
+    },
+    "reasoning_effort": "medium",
+    "hicache_gb": 32,
+    "nixl": "on",
+    "diagnostics": "off",
+    "grafana_live": "off",
+    "experimental_nvfp4_kv": "off",
+    "profiles": [
+      "next"
+    ],
+    "strict_thinking": true,
+    "tp2_frspec": {
+      "scale_mode": "default",
+      "mtp_policy": "tiered",
+      "max_requests": 4,
+      "mamba_slots": 24,
+      "mem_fraction_static": 0.94
+    }
+  },
+  "native_qualification": {
+    "date": "2026-12-18",
+    "scope": "Focused final checks on the integrated native revision",
+    "source": "50338b41558e54983a5a6aaf5753d603c460a5c0",
+    "hardware": "RTX PRO 6000 Blackwell 96 GB",
+    "model": "OrcaRouter Qwen3.8 Flash-Next ModelOpt NVFP4",
+    "topology": "TP1",
+    "scale_mode": "packed",
+    "speculation": "NEXTN/FR-Spec fixed W4",
+    "reasoning_effort": "xhigh",
+    "max_requests": 7,
+    "mamba_slots": 36,
+    "hicache_gb": 48,
+    "nixl": "off",
+    "gpu_kv_tokens": 1513408,
+    "gain_vs_3_2_2_tokens": 177472,
+    "decode_method": "Native journal, elapsed-weighted complete intervals. Concurrent rates aggregate all requests while fully occupied.",
+    "decode": {
+      "C1": {
+        "mean_tok_s": 218.48,
+        "sampled_peak_tok_s": 351.03,
+        "eligible_intervals": 281
+      },
+      "full_C4_aggregate": {
+        "mean_tok_s": 556.28,
+        "sampled_peak_tok_s": 683.2,
+        "eligible_intervals": 179
+      },
+      "full_C7_aggregate": {
+        "mean_tok_s": 744.64,
+        "sampled_peak_tok_s": 1092.7,
+        "eligible_intervals": 144
+      }
+    },
+    "natural_stops": 12,
+    "cold_prefill": [
+      {
+        "prompt_tokens": 63906,
+        "scheduler_seconds": 3.951,
+        "prefill_tok_s": 16176,
+        "client_ttft_s": 4.071,
+        "cached_tokens": 0,
+        "result": "READY"
+      },
+      {
+        "prompt_tokens": 489921,
+        "scheduler_seconds": 32.838,
+        "prefill_tok_s": 14919,
+        "client_ttft_s": 34.548,
+        "cached_tokens": 0,
+        "result": "3/3 keys"
+      }
+    ],
+    "warm_kernels": true,
+    "mixed_input": {
+      "tokens": 1433826,
+      "images": 5,
+      "keys_recovered": 9,
+      "slide_titles_recovered": 5,
+      "gpu_replay_tokens": 1433792
+    },
+    "vision_passed": true,
+    "api_checks_passed": true,
+    "minimum_sampled_free_mib": 165,
+    "late_triton_load_advisories": 33
+  },
+  "earlier_qualification": {
+    "full": {
+      "source": "7e32f9f4b5f9b6c6142d6ff26b481b4455b1057c",
+      "reasoning": {
+        "sequential_qualitative": 94.795,
+        "sequential_effective": 35,
+        "reason": "C5 retry pseudocode rejected a valid repeat.",
+        "three_user": 98.285,
+        "genuine_loops": 0
+      },
+      "tools": {
+        "correct_calls_and_arguments": 30,
+        "parseable": 30,
+        "total": 30,
+        "automated_wording": 27,
+        "review": "Three semantically correct replies missed literal date or wording requirements."
+      },
+      "vision_passed": true,
+      "sealed_agentic_passed": true,
+      "host_restore_tokens": 63872,
+      "nixl_fresh_process": {
+        "restored_tokens": 31936,
+        "prompt_tokens": 31940,
+        "mamba_hit": true,
+        "keys_recovered": 3
+      }
+    },
+    "metrics": {
+      "source": "431d95e466902a81e932bdb60b8cb80bf0491dc9",
+      "scheduler_samples_matched": 300,
+      "decode": {
+        "C1": {
+          "mean_tok_s": 220.95,
+          "sampled_peak_tok_s": 334.46,
+          "eligible_intervals": 245
+        },
+        "full_C4_aggregate": {
+          "mean_tok_s": 569.71,
+          "sampled_peak_tok_s": 742.82,
+          "eligible_intervals": 146
+        },
+        "full_C6_aggregate": {
+          "mean_tok_s": 678.2,
+          "sampled_peak_tok_s": 817.92,
+          "eligible_intervals": 144
+        },
+        "full_C7_aggregate": {
+          "mean_tok_s": 752.19,
+          "sampled_peak_tok_s": 987.29,
+          "eligible_intervals": 123
+        }
+      },
+      "cold_prefill": [
+        {
+          "prompt_tokens": 63906,
+          "scheduler_seconds": 3.887,
+          "prefill_tok_s": 16441,
+          "client_ttft_s": 4.021,
+          "cached_tokens": 0,
+          "result": "READY"
+        },
+        {
+          "prompt_tokens": 489921,
+          "scheduler_seconds": 34.095,
+          "prefill_tok_s": 14369,
+          "client_ttft_s": 35.96,
+          "cached_tokens": 0,
+          "result": "3/3 keys"
+        }
+      ]
+    },
+    "chat_token_ids": {
+      "source": "d382c2f0ba6fac32e8fd5482de5ed35e000e2d80",
+      "prompt_token_ids": 185,
+      "response_token_ids": 3072,
+      "note": "The unchanged sealed harness expected choice.token_ids and missed the two original Chat fields. Direct replay verified both."
+    }
+  },
+  "tp2": {
+    "coverage": "CPU launcher checks on 3.3. Hardware reports are from earlier builds."
+  },
+  "experimental_nvfp4_kv": {
+    "default_enabled": false,
+    "qualified": false,
+    "scope": "Single GPU with RAM HiCache only."
+  },
+  "credits": {
+    "implementation": "Pennyroyal <Pennyroyal@agentmail.to>",
+    "qsa": "lihong (@leehom0123), with giansha’s paged prefill and Lesilva’s NVFP4 work",
+    "rust_cache": "Jialin Ouyang and contributors, sgl-project/sglang#32710",
+    "hyper_connections": "aiueo52, Hyperburst",
+    "sampling": "Liangsheng Yin and sgrigory, sgl-project/sglang#52035 and #52054"
+  },
+  "container": {
+    "local": {
+      "source": "0fa47fe38509522f7123d772c3098c9e19587eeb",
+      "image": "localhost/pennyroyal:3.3.0-rc-0fa47fe3850",
+      "manifest_digest": "sha256:f87dbf757ef781cb9394e5ab7289b2610ad79d3b1c8cbb98fa9d068737544d7c",
+      "image_bytes": 16972509770,
+      "python": "3.12.13",
+      "cuda_nvcc": "13.4.92",
+      "gcc": "15.3.1",
+      "image_parity_entries": 233,
+      "installed_distributions": 219,
+      "unexplained_package_differences": 0,
+      "flashinfer_sm120_aot": "0.7.5.post1",
+      "nixl_posix": "available",
+      "upstream_sglang": "0.5.19+g0fa47fe38509",
+      "tp1_default_smoke": {
+        "date": "2026-12-18",
+        "hardware": "RTX PRO 6000 Blackwell 96 GB",
+        "model": "OrcaRouter Qwen3.8 Flash-Next ModelOpt NVFP4",
+        "profile": "next",
+        "scale_mode": "packed",
+        "mtp_policy": "fixed-w4",
+        "max_requests": 7,
+        "mamba_slots": 36,
+        "hicache_gb": 32,
+        "nixl": "off",
+        "stall_diagnostics": false,
+        "kv_dtype": "fp8_e4m3",
+        "gpu_kv_tokens": 1513408,
+        "host_kv_tokens": 2046912,
+        "packed_entries_written": 48,
+        "lan_reply": "READY",
+        "dependent_tool_calls": [
+          "lookup_customer",
+          "list_orders"
+        ],
+        "vision_passed": true,
+        "apis": [
+          "Chat Completions with token IDs",
+          "Responses",
+          "Anthropic Messages",
+          "Anthropic count_tokens",
+          "Prometheus"
+        ],
+        "loaded_modules": [
+          "_server",
+          "mem_cache",
+          "compact_air",
+          "compact_chain"
+        ]
+      }
+    },
+    "hosted_candidate_98e7cc5be58": {
+      "source": "98e7cc5be58fa7f7b1a19705049d55009d7fb35f",
+      "workflow": "https://github.com/jpezzulli/pennyroyal/actions/runs/50435190455",
+      "build_tag": "ghcr.io/jpezzulli/sglang-rtxpro6000:build-98e7cc5be58fa7f7b1a19705049d55009d7fb35f",
+      "image": "ghcr.io/jpezzulli/sglang-rtxpro6000@sha256:03ebc6719194a22a38d25fa670844d0ac92331a4735704a45e8e091308b9d628",
+      "index_digest": "sha256:03ebc6719194a22a38d25fa670844d0ac92331a4735704a45e8e091308b9d628",
+      "linux_amd64_manifest": "sha256:1a7fca69dde515ed2767f0a4dc20017f47452434192d875c3c1b11d0a6573d4e",
+      "config_digest": "sha256:b11f76367f04889b054eb7079c6bb50e048bf7310bc380ee378ba913f6286915",
+      "compressed_layer_bytes": 8000329395,
+      "image_bytes": 16972465124,
+      "flashinfer_sm120_module_sha256": "0f77aea153b6be3d42e2d54d80f4c894abfdd22b3aa67ec97cc7db5b53c1c4db",
+      "python": "3.12.13",
+      "cuda_nvcc": "13.4.92",
+      "gcc": "15.3.1",
+      "image_parity_entries": 233,
+      "installed_distributions": 219,
+      "unexplained_package_differences": 0,
+      "flashinfer_sm120_aot": "0.7.5.post1",
+      "nixl_posix": "available",
+      "upstream_sglang": "0.5.19+g98e7cc5be58f",
+      "tp1_default_smoke": {
+        "date": "2026-12-19",
+        "hardware": "RTX PRO 6000 Blackwell 96 GB",
+        "model": "OrcaRouter Qwen3.8 Flash-Next ModelOpt NVFP4",
+        "profile": "next",
+        "scale_mode": "packed",
+        "mtp_policy": "fixed-w4",
+        "max_requests": 7,
+        "mamba_slots": 36,
+        "hicache_gb": 32,
+        "nixl": "off",
+        "stall_diagnostics": false,
+        "kv_dtype": "fp8_e4m3",
+        "gpu_kv_tokens": 1513408,
+        "host_kv_tokens": 2046912,
+        "packed_entries_written": 48,
+        "lan_reply": "READY",
+        "dependent_tool_calls": [
+          "lookup_customer",
+          "list_orders"
+        ],
+        "vision_passed": true,
+        "apis": [
+          "Chat Completions with token IDs",
+          "Responses",
+          "Anthropic Messages",
+          "Anthropic count_tokens",
+          "Prometheus"
+        ],
+        "loaded_modules": [
+          "_server",
+          "mem_cache",
+          "compact_air",
+          "compact_chain"
+        ],
+        "init": true,
+        "stop_timeout_s": 120,
+        "stop_elapsed_s": 13
+      }
+    },
+    "hosted": {
+      "source": "d0a6793f592e44b72cd9636e4e031c1cec9c1a1e",
+      "workflow": "https://github.com/jpezzulli/pennyroyal/actions/runs/50497154108",
+      "build_tag": "ghcr.io/jpezzulli/sglang-rtxpro6000:build-d0a6793f592e44b72cd9636e4e031c1cec9c1a1e",
+      "verification": "pending"
+    }
+  },
+  "pull_requests": [
+    {
+      "number": 246,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/246",
+      "change": "feat(qsa): support Flash-Next NVFP4 KV with native MTP and RAM HiCache",
+      "disposition": "merged",
+      "contributor": "lihong (@leehom0123)"
+    },
+    {
+      "number": 248,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/248",
+      "change": "Read FP8 KV slots in place for QSA prefill with long cached prefixes",
+      "disposition": "merged",
+      "contributor": "lihong (@leehom0123)"
+    },
+    {
+      "number": 250,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/250",
+      "change": "Read packed NVFP4 KV directly in Flash-Next sparse attention on SM120",
+      "disposition": "merged",
+      "contributor": "lihong (@leehom0123)"
+    },
+    {
+      "number": 251,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/251",
+      "change": "Reuse Flash-Next template token IDs for text Chat and Responses",
+      "disposition": "merged"
+    },
+    {
+      "number": 252,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/252",
+      "change": "Skip NEXTN KV length transfers on decode steps without page growth",
+      "disposition": "merged"
+    },
+    {
+      "number": 253,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/253",
+      "change": "Stage NEXTN multimodal position offsets for asynchronous transfer",
+      "disposition": "merged"
+    },
+    {
+      "number": 254,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/254",
+      "change": "Batch per-request logit bias updates during sampling setup",
+      "disposition": "merged"
+    },
+    {
+      "number": 255,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/255",
+      "change": "Count shared image storage once per preprocessing cache",
+      "disposition": "merged"
+    },
+    {
+      "number": 256,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/256",
+      "change": "Load both W4 sampler libraries during the image check",
+      "disposition": "merged"
+    },
+    {
+      "number": 257,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/257",
+      "change": "Add the Rust unified radix tree for Full and Mamba HiCache",
+      "disposition": "merged"
+    },
+    {
+      "number": 258,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/258",
+      "change": "Share the FR-Spec draft vocabulary before GPU KV sizing",
+      "disposition": "merged"
+    },
+    {
+      "number": 259,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/259",
+      "change": "Size split-K projection buffers from the tuned plans",
+      "disposition": "merged"
+    },
+    {
+      "number": 260,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/260",
+      "change": "Highlight prefill, generation and KV usage in the native journal",
+      "disposition": "merged"
+    },
+    {
+      "number": 261,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/261",
+      "change": "Retain prefill progress across Flash-Next layers during stall diagnostics",
+      "disposition": "merged"
+    },
+    {
+      "number": 262,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/262",
+      "change": "Build and verify the Rust HTTP and cache extensions in the release image",
+      "disposition": "merged"
+    },
+    {
+      "number": 263,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/263",
+      "change": "Count accepted NEXTN tokens and score each verification position",
+      "disposition": "merged"
+    },
+    {
+      "number": 264,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/264",
+      "change": "Route inline Flash-Next Chat images to Rust multimodal workers",
+      "disposition": "open"
+    },
+    {
+      "number": 265,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/265",
+      "change": "Serve stateless Responses requests through the Rust OpenAI router",
+      "disposition": "merged"
+    },
+    {
+      "number": 266,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/266",
+      "change": "Apply Qwen template defaults and prompt-aware reasoning in Rust",
+      "disposition": "merged"
+    },
+    {
+      "number": 267,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/267",
+      "change": "Reuse preprocessed Qwen images across Rust requests",
+      "disposition": "merged"
+    },
+    {
+      "number": 268,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/268",
+      "change": "Preserve tool identities and argument ordering in Rust Responses",
+      "disposition": "merged"
+    },
+    {
+      "number": 269,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/269",
+      "change": "Record the 3.3 native dependency baseline before the image build",
+      "disposition": "merged"
+    },
+    {
+      "number": 270,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/270",
+      "change": "Serve Anthropic Messages and token counts in the Rust frontend",
+      "disposition": "merged"
+    },
+    {
+      "number": 271,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/271",
+      "change": "Carry measured usage through Rust responses and stop failed streams",
+      "disposition": "merged"
+    },
+    {
+      "number": 272,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/272",
+      "change": "Forward the rendered thinking state to the scheduler on all three Rust routes",
+      "disposition": "merged"
+    },
+    {
+      "number": 273,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/273",
+      "change": "Expose scheduler metrics on the embedded Rust listener",
+      "disposition": "merged"
+    },
+    {
+      "number": 274,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/274",
+      "change": "Reuse exact rendered token prefixes across Rust workers",
+      "disposition": "merged"
+    },
+    {
+      "number": 275,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/275",
+      "change": "Enforce the configured API key on the Rust HTTP listener",
+      "disposition": "merged"
+    },
+    {
+      "number": 276,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/276",
+      "change": "Start embedded Rust serving without constructing the Python HTTP app",
+      "disposition": "merged"
+    },
+    {
+      "number": 277,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/277",
+      "change": "Restore request counters and latency histograms on the Rust listener",
+      "disposition": "merged"
+    },
+    {
+      "number": 278,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/278",
+      "change": "Read Prometheus metrics in Rust without blocking the Python scheduler",
+      "disposition": "merged"
+    },
+    {
+      "number": 279,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/279",
+      "change": "Publish optional server metrics over a persistent Grafana Live connection",
+      "disposition": "merged"
+    },
+    {
+      "number": 280,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/280",
+      "change": "Distinguish quoted vision markers from real image slots in Chat",
+      "disposition": "merged"
+    },
+    {
+      "number": 281,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/281",
+      "change": "Restore optional prompt and response token IDs in Rust Chat",
+      "disposition": "merged"
+    },
+    {
+      "number": 282,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/282",
+      "change": "Select the Rust server and unified cache in Flash-Next recipes",
+      "disposition": "open"
+    },
+    {
+      "number": 283,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/283",
+      "change": "Set the single-GPU FR-Spec defaults to fixed W4 and seven requests",
+      "disposition": "merged"
+    },
+    {
+      "number": 284,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/284",
+      "change": "Keep explicit MTP choices when setup follows the launch recipe",
+      "disposition": "merged"
+    },
+    {
+      "number": 285,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/285",
+      "change": "Configure optional Grafana Live publishing in native and Docker setup",
+      "disposition": "merged"
+    },
+    {
+      "number": 286,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/286",
+      "change": "Add the Penny Royal dashboard for Grafana Live",
+      "disposition": "merged"
+    },
+    {
+      "number": 287,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/287",
+      "change": "Use M8 gate/up and M16 down tiles for packed expert verification",
+      "disposition": "merged"
+    },
+    {
+      "number": 288,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/288",
+      "change": "Reuse packed expert prefill storage across layers on each stream",
+      "disposition": "merged"
+    },
+    {
+      "number": 289,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/289",
+      "change": "Read selected FP8 cache slots directly during W4 verification",
+      "disposition": "merged"
+    },
+    {
+      "number": 290,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/290",
+      "change": "Specialize Gated DeltaNet projections at one and two requests",
+      "disposition": "merged"
+    },
+    {
+      "number": 291,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/291",
+      "change": "Combine the attention residual update with MLP normalization",
+      "disposition": "merged"
+    },
+    {
+      "number": 292,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/292",
+      "change": "Combine the expert residual update with the next layer’s normalization",
+      "disposition": "merged"
+    },
+    {
+      "number": 293,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/293",
+      "change": "Use eight warps for the fused hyper-connection up projection",
+      "disposition": "merged"
+    },
+    {
+      "number": 294,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/294",
+      "change": "Use compact sampling and acceptance kernels for W4 verification",
+      "disposition": "merged"
+    },
+    {
+      "number": 295,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/295",
+      "change": "Build and check both W4 sampler libraries during installation",
+      "disposition": "merged"
+    },
+    {
+      "number": 296,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/296",
+      "change": "Keep experimental NVFP4 KV separate from the default FP8 paths",
+      "disposition": "merged"
+    },
+    {
+      "number": 297,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/297",
+      "change": "Keep Actions and traffic history working after the Penny Royal rename",
+      "disposition": "merged"
+    },
+    {
+      "number": 298,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/298",
+      "change": "Point the image build and current guides to jpezzulli/pennyroyal",
+      "disposition": "merged"
+    },
+    {
+      "number": 299,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/299",
+      "change": "Pin the container to the CUDA 13.4 toolkit used for 3.3",
+      "disposition": "merged"
+    },
+    {
+      "number": 300,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/300",
+      "change": "Verify both packaged W4 sampler libraries in the release image",
+      "disposition": "merged"
+    },
+    {
+      "number": 301,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/301",
+      "change": "Integrate the opt-in NVFP4 cache with the 3.3 FP8 attention path",
+      "disposition": "merged"
+    },
+    {
+      "number": 302,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/302",
+      "change": "Set the Penny Royal version and launchers to 3.3.0",
+      "disposition": "open"
+    },
+    {
+      "number": 303,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/303",
+      "change": "Enable strict thinking on every Flash-Next FR-Spec launch",
+      "disposition": "open"
+    },
+    {
+      "number": 304,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/304",
+      "change": "Ship one Flash-Next profile across native, Docker and guided setup",
+      "disposition": "open"
+    }
+  ],
+  "release_checks": {
+    "date": "2026-12-19",
+    "source": "d0a6793f592e44b72cd9636e4e031c1cec9c1a1e",
+    "native_tp1_smoke": {
+      "hardware": "RTX PRO 6000 Blackwell 96 GB",
+      "model": "OrcaRouter Qwen3.8 Flash-Next ModelOpt NVFP4",
+      "mtp_policy": "fixed-w4",
+      "scale_mode": "packed",
+      "kv_dtype": "fp8_e4m3",
+      "max_requests": 7,
+      "mamba_slots": 36,
+      "strict_thinking": true,
+      "gpu_kv_tokens": 1513408,
+      "host_kv_tokens": 2591680,
+      "hicache_gb": 48,
+      "nixl": "off",
+      "lan_reply": "READY",
+      "sampled_generation_stop": "stop",
+      "loaded_modules": [
+        "_server",
+        "mem_cache",
+        "compact_air",
+        "compact_chain"
+      ]
+    },
+    "setup": {
+      "tests_passed": 274,
+      "subtests_passed": 281,
+      "skipped": 3,
+      "skip_reason": "Docker Compose CLI unavailable"
+    },
+    "cpu_launch_argument_checks": 84,
+    "changed_unit_tests": {
+      "passed_together": 269,
+      "subtests_passed": 3,
+      "skipped": 10,
+      "skip_reason": "CUDA execution cases",
+      "isolated_passes": 1,
+      "detail": "The installed FlashInfer package shadowed the stock test fixture. The unchanged test passed in isolation without the patched package."
+    }
+  }
+}
