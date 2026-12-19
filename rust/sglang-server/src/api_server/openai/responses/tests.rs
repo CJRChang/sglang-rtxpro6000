@@ -1865,7 +1865,7 @@ fn codex_page_items_keep_their_order_and_do_not_rebind_tool_results() {
 }
 
 #[test]
-fn standalone_codex_page_ids_are_not_a_general_call_id_fallback() {
+fn standalone_context_requires_a_named_output_and_its_own_id() {
     let page = json!({"type":"function_call_output", "namespace":"agent",
                       "name":"codex_apps_open_page", "id":"fco_page", "output":"context"});
     let mut paired = page.clone();
@@ -1876,10 +1876,9 @@ fn standalone_codex_page_ids_are_not_a_general_call_id_fallback() {
     );
     for (key, value) in [
         ("type", json!("custom_tool_call_output")),
-        ("namespace", json!("other")),
-        ("name", json!("shell")),
-        ("name", json!("codex_apps_selected_page_part_2_of_1")),
-        ("name", json!("codex_apps_selected_page_part_1_of_x")),
+        ("name", json!("")),
+        ("name", json!(null)),
+        ("output", json!(null)),
         ("id", json!("")),
         ("call_id", json!("")),
     ] {
@@ -2874,3 +2873,5 @@ async fn a_new_call_in_the_same_delta_opens_after_the_commentary_it_follows() {
         );
     }
 }
+
+mod compatibility;

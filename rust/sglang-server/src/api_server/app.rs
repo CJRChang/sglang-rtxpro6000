@@ -10,6 +10,7 @@ use super::anthropic;
 use super::disaggregation::bootstrap as pd_bootstrap;
 use super::{auth, common, grafana_live, log, metrics, native_api, openai};
 use crate::message::config::{ApiKey, ServerArgs};
+use crate::multi_modality::worker::ContextSlot;
 use crate::tokenizer_manager::from_scheduler::ActivityCounter;
 use crate::tokenizer_manager::tokenizer::TextTokenizer;
 use crate::tokenizer_manager::wiring::Senders;
@@ -43,6 +44,7 @@ pub async fn serve(
     // The one loaded tokenizer, shared with the tokenizer pool and the detok
     // shards rather than reloaded here.
     tokenizer: Option<Arc<dyn TextTokenizer>>,
+    mm_context: ContextSlot,
     response_activity: ActivityCounter,
     // The runtime's shutdown signal, shared with every worker stage: it fires
     // (disconnects) when `Runtime::request_shutdown` drops the sender, at
@@ -85,7 +87,7 @@ pub async fn serve(
         tokenizer,
         response_activity,
     });
-    let app = build_app(state, scrape, api_key);
+    let app = build_app(state, scrape, api_key).layer(axum::Extension(mm_context));
 
     // The listener was already bound synchronously in `runtime::start` (so a port
     // conflict fails startup); adopt it into the tokio reactor here.

@@ -9,8 +9,7 @@
 //!   `json_schema` array restricting the output to tool calls. It validates
 //!   `tool_choice`/`tools` agreement first.
 //! - [`parse_chat_tool_calls`] strips the model's tool-call markers out of a
-//!   finished response. Streaming responses use Dynamo's
-//!   `apply_tool_calling_jail` directly in `chat.rs`.
+//!   finished response. Streaming responses use [`apply_tool_calling_jail`].
 //!
 //! [`dynamo_parser_name`] canonicalizes the SGLang CLI parser names onto the
 //! dynamo-parsers registry keys, [`chat_delta`] builds the stream deltas these
@@ -23,18 +22,23 @@
 //! [`apply_tool_constraint`], Dynamo's streaming jail integration, unary
 //! parsing, and finish-reason mapping.
 
+mod qwen_xml;
+
 use dynamo_parsers::parsers::get_tool_parser_map;
+use dynamo_parsers::tool_calling::jail::{self, Annotated};
 use dynamo_parsers::{
     StructuralTagBuilder, StructuralTagSchemaMode, ToolCallFormatBuildContext,
     ToolChoice as DynamoToolChoice, ToolDefinition, TriggeredTagsConfig,
     try_tool_call_parse_aggregate_finalize,
 };
+use dynamo_protocols::types::CreateChatCompletionStreamResponse;
 use dynamo_protocols::types::{
     ChatCompletionMessageContent, ChatCompletionMessageToolCall,
     ChatCompletionMessageToolCallChunk, ChatCompletionStreamResponseDelta,
     ChatCompletionToolChoiceOption, FinishReason as OpenAIFinishReason, FunctionCall, FunctionType,
     Role,
 };
+use futures::{Stream, StreamExt};
 
 use crate::message::response::ChunkEvent;
 use crate::message::sampling::SamplingParams;
@@ -201,6 +205,56 @@ pub(super) fn chat_delta(
     }
 }
 
+/// Keep the grammar and tool selection upstream of value conversion. Only
+/// Qwen XML needs the literal-preserving adapter before Dynamo's jail.
+pub(super) fn apply_tool_calling_jail<S>(
+    parser: Option<String>,
+    choice: Option<ChatCompletionToolChoiceOption>,
+    tools: Option<Vec<ToolDefinition>>,
+    structural_tag: bool,
+    stream: S,
+) -> impl Stream<Item = Annotated<CreateChatCompletionStreamResponse>> + Send
+where
+    S: Stream<Item = Annotated<CreateChatCompletionStreamResponse>> + Send + 'static,
+{
+    let (parser_tools, xml) = if parser.as_deref() == Some("qwen3_coder") {
+        (tools.as_deref().map(qwen_xml::parser_tools), tools)
+    } else {
+        (tools, None)
+    };
+    let forced = !structural_tag
+        && matches!(
+            &choice,
+            Some(
+                ChatCompletionToolChoiceOption::Named(_) | ChatCompletionToolChoiceOption::Required
+            )
+        );
+    let qwen = xml.is_some();
+    let mut inputs = Default::default();
+    let stream = stream.map(move |mut item| {
+        if let (Some(tools), Some(data)) = (&xml, &mut item.data) {
+            for choice in &mut data.choices {
+                qwen_xml::encode_choice(&mut inputs, choice, tools, forced);
+            }
+        }
+        item
+    });
+    jail::apply_tool_calling_jail(parser, choice, parser_tools, structural_tag, stream).map(
+        move |mut item| {
+            if qwen && let Some(data) = &mut item.data {
+                for choice in &mut data.choices {
+                    if let Some(ChatCompletionMessageContent::Text(text)) =
+                        &mut choice.delta.content
+                    {
+                        qwen_xml::restore_prose(text);
+                    }
+                }
+            }
+            item
+        },
+    )
+}
+
 /// Parse tool calls out of a completed (unary) generation's content.
 ///
 /// Returns `(content, None)` when no parser is configured or no call parses —
@@ -217,13 +271,30 @@ pub(super) async fn parse_chat_tool_calls(
         return (content, None);
     };
     let parser = dynamo_parser_name(parser);
-    match try_tool_call_parse_aggregate_finalize(&content, Some(parser), tools).await {
+    if parser == "qwen3_coder" && !content.contains(qwen_xml::OUTER_OPEN) {
+        return (content, None);
+    }
+    let encoded;
+    let parser_tools;
+    let qwen = parser == "qwen3_coder" && tools.is_some();
+    let (input, tools) = if qwen && let Some(tools) = tools {
+        encoded = qwen_xml::Input::default().encode(&content, true, tools);
+        parser_tools = qwen_xml::parser_tools(tools);
+        (encoded.as_str(), Some(parser_tools.as_slice()))
+    } else {
+        (content.as_str(), tools)
+    };
+    match try_tool_call_parse_aggregate_finalize(input, Some(parser), tools).await {
         Ok((mut calls, normal)) if !calls.is_empty() => {
             if !parallel_tool_calls {
                 calls.truncate(1);
             }
+            let mut normal = normal.unwrap_or_default();
+            if qwen {
+                qwen_xml::restore_prose(&mut normal);
+            }
             (
-                normal.unwrap_or_default(),
+                normal,
                 Some(
                     calls
                         .into_iter()
@@ -259,14 +330,19 @@ pub(super) fn chat_finish_reason(output: &ChunkEvent) -> Option<OpenAIFinishReas
 }
 
 #[cfg(test)]
+#[path = "tools/qwen_xml_tests.rs"]
+mod qwen_xml_tests;
+
+#[cfg(test)]
 mod tests {
+    use super::apply_tool_calling_jail;
     use super::{
         apply_tool_constraint, chat_delta, chat_finish_reason, dynamo_parser_name,
         dynamo_tool_choice, parse_chat_tool_calls,
     };
     use crate::message::response::ChunkEvent;
     use crate::message::sampling::SamplingParams;
-    use dynamo_parsers::tool_calling::jail::{Annotated, apply_tool_calling_jail};
+    use dynamo_parsers::tool_calling::jail::Annotated;
     use dynamo_parsers::{ToolChoice as DynamoToolChoice, ToolDefinition};
     use dynamo_protocols::types::CreateChatCompletionStreamResponse as StreamResponse;
     use dynamo_protocols::types::{
@@ -288,7 +364,10 @@ mod tests {
         }
     }
 
-    fn stream_item(text: &str, finish: Option<OpenAIFinishReason>) -> Annotated<StreamResponse> {
+    pub(super) fn stream_item(
+        text: &str,
+        finish: Option<OpenAIFinishReason>,
+    ) -> Annotated<StreamResponse> {
         Annotated {
             data: Some(StreamResponse {
                 id: "chatcmpl-test".into(),
@@ -314,7 +393,7 @@ mod tests {
 
     /// A terminal chunk with no text — what the upstream path emits for an
     /// empty `Done` frame (content `None`, not an empty string).
-    fn stream_done(finish: OpenAIFinishReason) -> Annotated<StreamResponse> {
+    pub(super) fn stream_done(finish: OpenAIFinishReason) -> Annotated<StreamResponse> {
         Annotated {
             data: Some(StreamResponse {
                 id: "chatcmpl-test".into(),
@@ -338,7 +417,7 @@ mod tests {
         }
     }
 
-    fn choice(item: &Annotated<StreamResponse>) -> &ChatChoiceStream {
+    pub(super) fn choice(item: &Annotated<StreamResponse>) -> &ChatChoiceStream {
         item.data.as_ref().unwrap().choices.first().unwrap()
     }
 

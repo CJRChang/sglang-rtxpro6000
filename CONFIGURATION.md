@@ -175,6 +175,40 @@ The launcher exports `SGLANG_FORWARD_UNKNOWN_TOOLS=true` for Python tool
 detection. The Rust server uses its own parser. A client that executes
 tools should check each name and argument against its allowed tools.
 
+### Codex and Claude Code
+
+Use the model ID returned by `/v1/models`. The default is `pennyroyal`.
+Codex uses the Responses API at `/v1/responses`. Set its provider base URL
+to the server URL ending in `/v1`. Keep history on the client with
+`store=false`. Use a client-side search tool such as Tavily for web access.
+Penny cannot execute a hosted OpenAI search.
+
+Claude Code uses the server root as its base URL. For a server that requires
+a key, supply the key through `ANTHROPIC_AUTH_TOKEN` using your normal secret
+management. The Rust listener checks the Bearer header. Run these settings
+in a separate shell for Penny and adjust the URL and token limit to your
+deployment.
+
+```bash
+export ANTHROPIC_BASE_URL=http://localhost:8001
+export ANTHROPIC_MODEL=pennyroyal
+export ANTHROPIC_DEFAULT_OPUS_MODEL=pennyroyal
+export ANTHROPIC_DEFAULT_SONNET_MODEL=pennyroyal
+export ANTHROPIC_DEFAULT_HAIKU_MODEL=pennyroyal
+export CLAUDE_CODE_MAX_CONTEXT_TOKENS=524288
+claude --model pennyroyal
+```
+
+Keep the model name exact. Adding `[1m]` changes the requested model ID.
+See [Claude Code model configuration](https://code.claude.com/docs/en/model-config)
+and [gateway credentials](https://code.claude.com/docs/en/llm-gateway-connect).
+
+Both adapters accept inline PNG and JPEG images in user messages and tool
+results. Responses uses `input_image` with a data URL. Messages uses an
+`image` block with a base64 source. Remote image URLs and file references
+are unsupported. Messages can constrain a text response to a JSON schema or
+apply a tool constraint. Send those requests separately.
+
 ## Metrics and Grafana Live
 
 The Rust server exposes Prometheus metrics at `/metrics`. For the optional
