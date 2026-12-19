@@ -102,19 +102,15 @@ answers missed the scorer’s exact wording.
 For your own tools, inspect the selected function and its arguments as well
 as the final answer. A parseable call can still request the wrong operation.
 
-### Reports under investigation
+### Repeated prompts and quoted markers
 
-- [#84](https://github.com/jpezzulli/pennyroyal/issues/84) reports
-  different next-token log probabilities on repeated long prompts in older
-  versions. The 3.2 replay did not isolate the cause.
-- [#213](https://github.com/jpezzulli/pennyroyal/issues/213) tracks
-  a literal `</parameter>` inside a string argument.
-  [#241](https://github.com/jpezzulli/pennyroyal/issues/241) tracks
-  argument types defined through local JSON Schema `$ref` references.
-  Both are parser investigations prompted by outside reports.
-- [#247](https://github.com/jpezzulli/pennyroyal/issues/247) concerns literal
-  reasoning delimiters such as `</think>` in input text. Strict thinking
-  filters tool-call markers in generated reasoning. The input case remains open.
+On 3.0.2, a user [reported different next-token log probabilities](https://github.com/jpezzulli/pennyroyal/issues/84)
+when repeating the same long prompt. The 3.2 replay did not isolate the cause.
+
+Chat can distinguish a [quoted vision marker](https://github.com/jpezzulli/pennyroyal/pull/280)
+from an attached image. [Issue #247](https://github.com/jpezzulli/pennyroyal/issues/247)
+asks a separate question about literal reasoning delimiters such as `</think>`
+in input text. Strict thinking filters tool-call markers in generated reasoning.
 
 ### 3.1.4 compatibility scope
 
