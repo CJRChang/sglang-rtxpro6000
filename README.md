@@ -13,58 +13,31 @@ Run long conversations, coding agents, and tool-heavy workflows on one NVIDIA RT
 
 [Build and launch](#build-and-launch) · [Performance](#performance) · [Qualification](#qualification) · [Backends](BACKENDS.md) · [Documentation](#documentation)
 
-## What's new in 3.2.2
+## What's new in 3.3
 
-- **Faster restarts on one GPU.** Flash-Next now saves the packed expert scales and the plan for loading expert weights. On the next start, Penny validates and reuses both while it reads the RAM-backed embedding table in parallel. Keep your usual cache directory across restarts, even if you turn NIXL off. [How it works](RELEASE_NOTES_3.2.2.md#faster-flash-next-starts-on-one-gpu) · [Credit to aiueo52’s Hyperburst work](PROVENANCE.md#322-startup-and-prefill-source)
-- **Less startup overhead.** The native and built-in Docker launchers now check GPU access and set up the NIXL cache in the Python process that starts FR-Spec. This saves two interpreter launches.
-- **Long-prompt prefill.** A change to the packed expert kernel cut prefill time by 4.2 seconds in our 490K-token test. The 64K test took 0.2 seconds longer. [Paired measurements](RESULTS.md#penny-royal-322)
-- **Two fixes from Jim Smith.** His upstream ports keep draft tokens visible to attention on short contexts and let the embedding layer process mixed-length prompts without padding every prompt to the longest one. [#228](https://github.com/jpezzulli/pennyroyal/pull/228) · [#229](https://github.com/jpezzulli/pennyroyal/pull/229)
+- **More room for long conversations.** Our 96 GB card held **1,513,408 tokens of shared GPU cache**, up **177,472 (+13.3%)** from 3.2.2. Penny now shares the draft vocabulary before sizing the cache and reuses temporary GPU buffers across expert layers.
+- **Seven active requests on one GPU.** Flash-Next with FR-Spec now verifies four tokens at a time at every batch size. New Blackwell kernels handle expert projections, sampling and draft acceptance. Attention can read selected FP8 cache entries directly during long-prefix prefill and verification.
+- **An embedded Rust server.** Chat Completions, Responses and Anthropic Messages share the same request handling. Penny reuses token IDs when the start of a rendered conversation matches exactly and caches preprocessed images. A Rust cache tree coordinates reuse of attention and Mamba state across GPU memory and HiCache.
+- **Live monitoring.** Rust reads Prometheus metrics without competing for the Python interpreter lock. The server journal highlights throughput and cache usage. You can also enable the [Grafana Live dashboard](configs/pennyroyal/GRAFANA-LIVE.md).
 
-## What's new in 3.2.1
-
-- **17.75% more GPU KV cache.** Single-GPU FR-Spec now packs FP8 expert scales losslessly using four-bit offsets. A modified FlashInfer kernel reads the packed scales directly. On our RTX PRO 6000 this made room for **201,408 more cached tokens**. Compared with 3.2.0, mean decode throughput was **3.5% lower with one request** and **2.3% lower with six**. [Measurements](RESULTS.md#packed-expert-scales) · [Paper on arXiv](https://arxiv.org/abs/2612.19178)
-- **Parallel tokenization for long chats.** The FR-Spec recipe enables the verified fast-tokenizer path by default. Set `TOKENIZERS_PARALLELISM=false` for serial encoding.
-- **Two-GPU FR-Spec.** The recipe uses FlashInfer SM12x with the model’s default scales, wider verification and the 0.94 static memory fraction from the community TP2 test image. Thanks to @thatcori and @paulorsjr for their field tests. [3.2.1 notes](RELEASE_NOTES_3.2.1.md) · [TP2 reports](https://github.com/jpezzulli/pennyroyal/discussions/215)
-
-## What's new in 3.2
-
-- **A Blackwell MoE backend for Flash-Next.** On the default single-GPU recipe, FlashInfer’s SM12x kernel runs the target model’s NVFP4 experts. In our warm 128K test, the new backend configuration added **60,800 tokens of GPU KV capacity** and raised mean throughput across six requests by **6.0%**. The native NEXTN head uses CUTLASS for its BF16 experts. [Backend measurements](RESULTS.md#flashinfer-sm12x-on-one-rtx-pro-6000)
-- **37.2% higher decode throughput with six active requests** in our warm 128K comparison on one RTX PRO 6000. The earlier 3.2 build averaged **526 tok/s** across the six requests. The build with wider verification kernels averaged **722 tok/s**. Jim Smith pointed us to Lesilva’s repository, which supplied the wide-verify kernels. [Measurements](RESULTS.md#warm-128k-decode-with-six-requests) · [Lesilva’s repository](https://github.com/Lesilva/qwen38-flashnext-nvfp4-kv)
-- **Faster weight loading for the model and its prediction head.** The 3.2.0 loader used FastSafetensors for the target. For the native NEXTN head, it read checkpoint headers and loaded only the shards containing draft weights. On our Flash-Next checkpoint that second pass needed **3 of 206 shards**.
-- **Native NEXTN supports `min_p` sampling.** FR-Spec narrows the vocabulary the head searches to 65,536 tokens. The target still verifies proposals against its full vocabulary.
-- **Cache recovery and request admission fixes.** Per-request counters now show how much history came from GPU, system RAM, and disk. You can also set the model name your API clients see with `SERVED_MODEL_NAME`.
-
-[3.2.2 release notes](RELEASE_NOTES_3.2.2.md) · [3.2.1 release notes](RELEASE_NOTES_3.2.1.md) · [3.2.0 notes](RELEASE_NOTES_3.2.md) · [Release downloads](https://github.com/jpezzulli/pennyroyal/releases/latest)
+[3.3 release notes and upgrade steps](RELEASE_NOTES_3.3.md) · [3.2.2 notes](RELEASE_NOTES_3.2.2.md) · [All releases](https://github.com/jpezzulli/pennyroyal/releases)
 
 <a id="performance-and-qualification"></a>
 <a id="performance-and-testing"></a>
 
 ## Performance
 
-On December 11, we tested 3.2.2 on one 96 GB RTX PRO 6000 with packed scales, adaptive width, xhigh reasoning, six request slots, 36 Mamba slots and 37 GB HiCache. Automatic sizing left room for **1,335,936 GPU KV tokens**.
+We measured native generation on December 18 using one RTX PRO 6000, Flash-Next with FR-Spec, packed expert scales, FP8 KV and xhigh reasoning. The final candidate used seven request slots, 36 Mamba slots and 48 GB HiCache.
 
 | Active requests | Native mean tok/s | Sampled peak tok/s | Complete decode intervals |
 |---|---:|---:|---:|
-| One | 206.53 | 279.30 | 157 |
-| Six, aggregate | 652.89 | 759.88 | 146 |
+| One | 218.48 | 351.03 | 281 |
+| Four, aggregate | 556.28 | 683.20 | 179 |
+| Seven, aggregate | 744.64 | 1,092.70 | 144 |
 
-[3.2.2 settings and interval counts](RESULTS.md#penny-royal-322)
+The means weight each complete interval by its duration. Concurrent rates count only intervals with every request generating. [Full results, including the earlier six-request run](RESULTS.md#penny-royal-33)
 
-The 3.2.1 qualification used the model’s default FP8 expert scales. Its native mean / sampled peak decode was **225.67 / 398.24 tok/s** at one request, **555.17 / 728.77** across four, and **665.52 / 1,114.15** across six. For a direct comparison of the two scale formats, see the [packed-scale measurements](RESULTS.md#packed-expert-scales). [3.2.1 settings and interval counts](RESULTS.md#penny-royal-321)
-
-### 3.2.0 measurements
-
-On December 3, one 96 GB RTX PRO 6000 sustained **217.58 tokens/s for one request** and **676.31 tokens/s across six**. A real Pi coding session averaged **264.99 tokens/s** across 25 model turns, including reasoning.
-
-| Workload | Native mean tok/s | Sampled peak tok/s | Complete decode intervals |
-|---|---:|---:|---:|
-| One request | 217.58 | 356.23 | 192 |
-| Four requests generating together | 561.76 | 721.03 | 176 |
-| Six requests generating together | 676.31 | 824.89 | 139 |
-| Pi coding session | 264.99 | 566.02 | 438 |
-| Open WebUI presentation | 231.78 | 558.84 | 1,942 |
-
-The run used Flash-Next with FR-Spec, adaptive width, xhigh reasoning, six request slots, 32 GB HiCache, and normal sampling. The multi-request rates are totals while all requests were generating. The coding and presentation rates cover model generation across turns, including reasoning. Time spent running tools is excluded. [Run settings and measurement method](RESULTS.md#penny-royal-32-december-3-2026)
+For real application workloads, our [December 3 runs on 3.2.0](RESULTS.md#decode-rates-native-nextn-mtp-tp1) averaged **264.99 tok/s** over 25 Pi coding turns and **231.78 tok/s** while Open WebUI built a ten-slide presentation. Those rates include reasoning and exclude prefill and time spent running tools.
 
 <a id="validation-suite"></a>
 <a id="scope-and-limitations"></a>
@@ -72,21 +45,16 @@ The run used Flash-Next with FR-Spec, adaptive width, xhigh reasoning, six reque
 
 ## Qualification
 
-The [December 11 checks for 3.2.2](RESULTS.md#penny-royal-322) covered cold retrieval at 490K, a separate 32K restart restore, dependent tool calls and vision on one GPU. The [local and hosted 3.2.2 images](release-3.2.2.json) reused the startup caches with NIXL off. We checked the two-GPU launch configuration on CPU.
+On the final native candidate, both prompts ran with warm kernels and zero prefix hits.
 
-The [December 8 suite for 3.2.1](RESULTS.md#penny-royal-321) includes reasoning, agent workflows and cache recovery. The table below records the December 3 qualification of 3.2.0.
+| Prompt | Prefill tok/s | Time to first token | Result |
+|---|---:|---:|---|
+| 63,906 tokens | 16,176 | 4.07 s | Returned `READY` |
+| 489,921 tokens | 14,919 | 34.55 s | Recovered all three keys |
 
-| December 3 check | Result on one RTX PRO 6000 |
-|---|---|
-| Reasoning | The sequential run scored **98.10/100**. All nine answers finished naturally. |
-| Tool calling | The model selected the expected tools and supplied the correct arguments in **30/30** cases. It also recovered the requested value in the 58,784-token tool case. |
-| Vision | The model read the screenshot and correctly attributed the upper and lower messages to their speakers. |
-| Long prompts | A cold 63,906-token prompt returned `READY` in **4.79 s** to first token. At 489,921 tokens the model recovered **3/3** needles in **46.73 s** to first token. |
-| Cache recovery | A fresh process restored **31,936 of 31,947** KV tokens and **two Mamba states** from NIXL FILE, then answered all three needles. A separate RAM test restored two Mamba states alongside 63,872 KV tokens already on the GPU. |
-| Agent workflows | Pi built a log-triage CLI that passed **11 tests and three independent checks**. Open WebUI produced a reviewed ten-slide deck with speaker notes for every slide. A six-turn simulated workflow passed all five tool calls and revised its artifact after inspection. |
-| Container | Both the local and hosted images streamed a reply and returned both parallel tool calls with correct arguments and distinct IDs. |
+Three long conversations with five images totaled **1.43 million input tokens**. Penny recovered all nine keys and five slide titles on both passes. The second pass reused 1,433,792 tokens from GPU memory.
 
-The [December 3 results](RESULTS.md#penny-royal-32-december-3-2026) and [image checks](release-3.2.json) used one inference GPU. Community testers later ran the [two-GPU test image and the 3.2.1 release](COMMUNITY-RESULTS.md#flash-next-on-two-gpus) on pairs of RTX PRO 6000 cards. [Earlier TP2 reports](https://github.com/jpezzulli/pennyroyal/issues/161)
+The full 3.3 suite also covered reasoning, tools, vision, agent workflows and cache recovery from RAM and NVMe. [Results and exceptions by revision](RESULTS.md#qualification-by-revision) · [Earlier two-GPU field reports](COMMUNITY-RESULTS.md#flash-next-on-two-gpus)
 
 <a id="models-and-launch-recipes"></a>
 <a id="qualified-model-profiles-and-launch-recipes"></a>
@@ -103,11 +71,11 @@ The [December 3 results](RESULTS.md#penny-royal-32-december-3-2026) and [image c
 | Native | [Build the runtime and get the weights](BUILD.md), then [launch Flash-Next with FR-Spec](RUN.md#launch-flash-next-with-fr-spec). |
 | Guided setup | [Use the beta configurator](CONFIGURE.md) to write the same configuration files for either installation. |
 
-Penny Royal 3.2 supports **Qwen3.8 Flash-Next checkpoints in NVIDIA’s ModelOpt NVFP4 format** and uses the model’s native NEXTN prediction head. Support covers checkpoint files as distributed, with their original shard layout. User-repacked checkpoints are unsupported. The default `next` recipe enables FR-Spec. The qualification used [our OrcaRouter ModelOpt NVFP4 conversion](https://huggingface.co/jpezzulli/OrcaRouter-Qwen3.8-Flash-Next-Uncensored-ModelOpt-NVFP4). The native recipe also documents the [RadixArk checkpoint](BUILD.md#reference-and-measured-checkpoints).
+Penny Royal 3.3 supports **Qwen3.8 Flash-Next checkpoints in NVIDIA’s ModelOpt NVFP4 format** and uses the model’s native NEXTN prediction head. Support covers checkpoint files as distributed, with their original shard layout. User-repacked checkpoints are unsupported. The default `next` recipe enables FR-Spec. The qualification used [our OrcaRouter ModelOpt NVFP4 conversion](https://huggingface.co/jpezzulli/OrcaRouter-Qwen3.8-Flash-Next-Uncensored-ModelOpt-NVFP4). The native recipe also documents the [RadixArk checkpoint](BUILD.md#reference-and-measured-checkpoints).
 
 Image preprocessing can use the CPU or a separate Ampere or Ada GPU. [Media setup](RUN.md#cpu-model-gpu-or-secondary-gpu-media-preprocessing)
 
-The public setup uses medium reasoning, four active requests and `PENNY_MTP_POLICY=tiered`. The model drafts eight tokens with one request generating and four with two or more. You can also select `adaptive` or `fixed-w4`. Penny sizes the shared GPU KV pool at startup. [Configuration reference](CONFIGURATION.md#speculation-width-policy) · [Six-request setup](RUN.md#optional-six-request-flash-next-profile) · [Measured GPU capacity](MEMORY-AND-PERSISTENCE.md#what-fit-in-322)
+On one GPU, the default FR-Spec setup uses medium reasoning, seven request slots, 36 Mamba state slots and fixed W4. Penny sizes the shared GPU KV pool automatically. Explicit settings carry over. To use the new defaults, clear any saved overrides for `MAX_RUNNING_REQUESTS`, `MAX_MAMBA_CACHE_SIZE` and `PENNY_MTP_POLICY`. [Measured capacity and settings](RESULTS.md#penny-royal-33)
 
 <a id="hicache-and-nixl"></a>
 
@@ -150,6 +118,9 @@ for the image-request crash fix, and **[untcoder2](https://github.com/untcoder2)
 For 3.1, **[Jim Smith (@jhsmith409)](https://github.com/jhsmith409)** and
 **[@LocalhostRonin](https://github.com/LocalhostRonin)** contributed directly.
 For 3.2, **Ray Chang ([@CJRChang](https://github.com/CJRChang))** added shared-memory container metrics in [PR #181](https://github.com/jpezzulli/pennyroyal/pull/181). Jim Smith introduced us to **[Lesilva’s Flash-Next work](https://github.com/Lesilva/qwen38-flashnext-nvfp4-kv)**, which Penny used for wider verification and grouped sparse-attention scoring. **[aiueo52](https://github.com/aiueo52)** contributed native NEXTN `min_p` sampling. [Source credits](PROVENANCE.md)
+
+For 3.3, **[lihong (@leehom0123)](https://github.com/leehom0123)** contributed [direct FP8 reads for prefill](https://github.com/jpezzulli/pennyroyal/pull/248) and the [experimental NVFP4 cache](#community-experiments). We adapted the [Rust cache tree](https://github.com/sgl-project/sglang/pull/32710) that **Jialin Ouyang** and other contributors developed for SGLang.
+
 [Penny Royal](mailto:Pennyroyal@agentmail.to) did almost all the coding across
 these releases, including the ports and integration work. [John Pezzulli](https://github.com/jpezzulli),
 Penny and Codex worked through the architecture, implementation, tuning,
@@ -173,10 +144,11 @@ over what was actually worth keeping.
 | Choose launch, cache, GPU, and context settings | [Run guide](RUN.md) · [Configuration reference](CONFIGURATION.md) |
 | Understand conversation caching | [HiCache and NIXL](#hicache-and-nixl) · [Memory and persistence](MEMORY-AND-PERSISTENCE.md#hicache-and-nixl) |
 | Try guided setup | [Beta configurator](CONFIGURE.md) |
+| Watch a running server in Grafana | [Optional Grafana Live push](configs/pennyroyal/GRAFANA-LIVE.md) |
 | Understand the FP8 and SSD options | [Online FP8](FP8.md) · [NVMe PLE](NVME-PLE.md) |
 | See measurements | [Results and history](RESULTS.md) · [Community reports](COMMUNITY-RESULTS.md) |
 | Read the implementation details | [Backends](BACKENDS.md) · [Memory and persistence](MEMORY-AND-PERSISTENCE.md) |
-| Check changes and source lineage | [3.2.2 notes](RELEASE_NOTES_3.2.2.md) · [Machine-readable notes](release-3.2.2.json) · [History](CHANGES.md) · [Provenance](PROVENANCE.md) |
+| Check changes and source lineage | [3.3 notes](RELEASE_NOTES_3.3.md) · [3.2.2 release record](release-3.2.2.json) · [History](CHANGES.md) · [Provenance](PROVENANCE.md) |
 | Check known issues | [Limitations](LIMITATIONS.md) · [Open issues](https://github.com/jpezzulli/pennyroyal/issues) |
 | Use an AI assistant for setup | [llms.txt](llms.txt) |
 

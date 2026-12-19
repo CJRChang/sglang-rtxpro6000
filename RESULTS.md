@@ -7,6 +7,60 @@ keeps credited external field reports separate from our measurements, including
 week-long agentic use, Max-Q, both model profiles and multi-GPU deployments.
 The older H3PO raw table remains at its existing link.
 
+## Penny Royal 3.3
+
+On December 18, 2026, we tested OrcaRouter Qwen3.8 Flash-Next ModelOpt NVFP4 on one 96 GB RTX PRO 6000 Blackwell. The native FR-Spec recipe used packed expert scales, FP8 E4M3 for both KV pools, fixed W4, seven request slots, 36 device Mamba slots and a 0.97 static memory fraction. We ran at xhigh with 48 GB HiCache. The public recipe starts at medium reasoning and 32 GB HiCache.
+
+Automatic sizing left **1,513,408 GPU KV tokens** shared across requests, up from **1,335,936** in [3.2.2](#penny-royal-322). The two measured configurations differed in width policy, concurrency and host cache budget. The gain of 177,472 tokens (+13.3%) describes the complete configurations.
+
+### Native generation
+
+The final focused run used `50338b41558`. All 12 requests stopped normally. The earlier run on `431d95e4669` included six-way concurrency and all 18 requests stopped normally. Each row below represents one run.
+
+| Native source | Requests generating | Mean tok/s | Sampled peak tok/s | Complete intervals |
+|---|---:|---:|---:|---:|
+| `50338b41558` | 1 | 218.48 | 351.03 | 281 |
+| `50338b41558` | 4 | 556.28 | 683.20 | 179 |
+| `50338b41558` | 7 | 744.64 | 1,092.70 | 144 |
+| `431d95e4669` | 1 | 220.95 | 334.46 | 245 |
+| `431d95e4669` | 4 | 569.71 | 742.82 | 146 |
+| `431d95e4669` | 6 | 678.20 | 817.92 | 144 |
+| `431d95e4669` | 7 | 752.19 | 987.29 | 123 |
+
+The native journal mean weights each rate by elapsed time. The peak is the highest sample in that same set. Concurrent rows are aggregate rates over complete intervals with every request generating. We excluded warmup, intervals crossing into decode, fill and drain. [Measurement method](#how-we-measure-current-penny-performance)
+
+### Cold prompts with warm kernels
+
+Every prompt had zero prefix hits. The short prompt returned `READY` and the long one recovered all three keys on both revisions. Prefill covers scheduler time. Time to first token includes the rest of the client request path.
+
+| Native source | Input tokens | Scheduler prefill | Prefill tok/s | Client time to first token |
+|---|---:|---:|---:|---:|
+| `50338b41558` | 63,906 | 3.951 s | 16,176 | 4.071 s |
+| `50338b41558` | 489,921 | 32.838 s | 14,919 | 34.548 s |
+| `431d95e4669` | 63,906 | 3.887 s | 16,441 | 4.021 s |
+| `431d95e4669` | 489,921 | 34.095 s | 14,369 | 35.960 s |
+
+### Metrics polling
+
+Our benchmark reads `/metrics` every 250 ms alongside ordinary Prometheus monitoring. On the first 3.3 build, each read called back into Python and competed with the scheduler. We repeated the same four 489,921-token prompt variants on each revision, alternating extra polling on, off, off, on. Each cell is mean scheduler prefill time over two runs. All eight requests recovered all three keys.
+
+| Metrics reader | Extra polling on | Ordinary monitoring only |
+|---|---:|---:|
+| Python callback, `7e32f9f4b5f` | 49.98 s | 33.89 s |
+| Rust reader, `431d95e4669` | 33.58 s | 33.84 s |
+
+The Rust reader matched all 300 captured scheduler samples. These timings compare two development revisions of 3.3.
+
+### Qualification by revision
+
+- **Full native suite, `7e32f9f4b5f`.** All nine answers in each reasoning schedule finished naturally, with no looping. Sequential reasoning scored 94.795/100 before a critical retry-logic error capped it at **35/100**. The proposed code would reject a valid retry. Three-user reasoning scored **98.285/100**.
+- **Tools and vision, `7e32f9f4b5f`.** All 30 tool calls parsed and had the expected names and arguments. The automated wording check scored **27/30**. Manual review accepted one spelled-out date and two correct rejections of February 30. Vision and the six-turn agent test with five tool calls passed.
+- **Cache recovery, `7e32f9f4b5f`.** After pressure from independent conversations, a 64K replay had no usable hit. A second run with shared history restored 63,872 tokens and Mamba state from RAM. In a separate fresh process, NIXL FILE restored 31,936 of 31,940 tokens with Mamba state and all three keys correct.
+- **Chat token IDs, `d382c2f0ba6`.** The sealed decode test reached 3,072 output tokens but checks for `choice.token_ids`. The restored Chat API returns `prompt_token_ids` and `response_token_ids` on each choice. Replaying the original request returned all 185 prompt IDs and all 3,072 response IDs. The original harness result remains a miss.
+- **Final focused run, `50338b41558`.** Chat IDs, named Responses tools, streamed Messages, token counting, numeric log probabilities and vision passed. Three conversations with five images totaled 1,433,826 input tokens. Both passes recovered all nine keys and five slide titles. We observed a 489,920-token RAM restore with Mamba state and 1,433,792 GPU tokens reused across the replay. The lowest sampled free GPU memory was 165 MiB. We saw 33 late Triton load advisories and no out-of-memory error, stall, retraction or unplanned restart.
+
+The single-GPU runs used FP8 KV. We did not run a new two-GPU or experimental NVFP4 KV qualification. See [community reports](COMMUNITY-RESULTS.md#flash-next-on-two-gpus) for earlier two-GPU results.
+
 ## Penny Royal 3.2.2
 
 The December 11 native qualification used source `0e1ce6eadcf`, one RTX PRO 6000, Flash-Next ModelOpt NVFP4 with native NEXTN/FR-Spec and **packed expert scales**, the `adaptive` width policy at xhigh, six request slots and 36 Mamba slots, and the 37 GB HiCache budget used for everyday serving. The shared GPU KV pool held **1,335,936 tokens**. This was focused testing of the changed startup path: cold prefill, long-context retrieval, cache restore, dependent tool calls and vision were re-run, and the full reasoning and throughput campaigns were not.
