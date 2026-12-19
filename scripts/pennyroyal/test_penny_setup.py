@@ -38,13 +38,6 @@ DENSE_ARCH = {
     "model_type": "qwen3_5",
     "text_config": {"model_type": "qwen3_5_text"},
 }
-# Both DFlash2 drafts ship as DFlash2DraftModel over a Qwen3 backbone; the
-# metadata names Pennyroyal compares on are the draft's own.
-DFLASH2_ARCH = {
-    "architectures": ["DFlash2DraftModel"],
-    "model_type": "qwen3",
-    "dflash_config": {"target_layer_ids": [5, 15, 25, 35, 45]},
-}
 
 
 def make_executable(path: Path, body: str) -> None:
@@ -93,9 +86,10 @@ class FixtureMixin(unittest.TestCase):
         base = Path(self.mkdtemp())
         self.base = base
         self.repo = base / "repo"
-        for recipe in pc.RECIPE_BY_PROFILE.values():
-            stub = self.repo / "configs" / "pennyroyal" / recipe
-            make_executable(stub, "#!/usr/bin/env bash\nexit 0\n")
+        make_executable(
+            self.repo / "configs" / "pennyroyal" / pc.NATIVE_RECIPE,
+            "#!/usr/bin/env bash\nexit 0\n",
+        )
         # The beta configurator generates the container launch files from the
         # shipped examples, so the fixture repo carries them (by reference).
         (self.repo / "docker" / "pennyroyal").mkdir(parents=True)
@@ -109,13 +103,11 @@ class FixtureMixin(unittest.TestCase):
         self.next_model = self.models / "Flash Next [v1]"
         self.dense_model = self.models / "Qwen3.8-27B-FP8 (block)"
         self.draft_model = self.models / "DFlash2 $draft"
-        self.next_draft = self.models / "Flash Next DFlash2 (draft)"
         self.custom_model = self.models / "custom-quant $'odd'"  # spaces, $ and quotes
         for directory, payload in (
             (self.next_model, NEXT_ARCH),
             (self.dense_model, DENSE_ARCH),
             (self.draft_model, DENSE_ARCH),
-            (self.next_draft, DFLASH2_ARCH),
             (self.custom_model, {"architectures": ["CustomQuantForCausalLM"]}),
         ):
             directory.mkdir(parents=True)
@@ -249,24 +241,31 @@ class SetupSessionTests(FixtureMixin):
         self,
         target: str,
         *,
-        draft: str | None = None,
         hicache: str = "",
         nixl: str = "",
     ) -> list[str]:
-        """Answers for REPO_ROOT, VENV_PATH, TARGET[_DRAFT], the NIXL disk-tier
+        """Answers for REPO_ROOT, VENV_PATH, TARGET_MODEL, the NIXL disk-tier
         menu, CACHE_BASE, NIXL_STORAGE_BASE, GPU, the NIXL byte budget, the RAM
         (HiCache) size, and the media menu; defaults stay blank. hicache ''
-        means 'keep the profile's recipe default' and nixl '' keeps the disk
-        tier on, the qualified default."""
-        answers = ["", str(self.venv), target]
-        if draft is not None:
-            answers.append(draft)
-        answers.append(nixl)
-        return answers + ["", str(self.nixl), "0", "0", hicache, ""]
+        means 'keep the recipe default' and nixl '' keeps the disk tier on, the
+        qualified default. There is no profile answer: 3.3 ships one profile and
+        the wizard says so instead of asking."""
+        return [
+            "",
+            str(self.venv),
+            target,
+            nixl,
+            "",
+            str(self.nixl),
+            "0",
+            "0",
+            hicache,
+            "",
+        ]
 
     def test_full_flow_writes_a_file_the_launcher_accepts(self):
         code, output, path = self.run_setup(
-            ["next"] + self.basics(str(self.next_model)) + ["n", "y"]
+            self.basics(str(self.next_model)) + ["n", "y"]
         )
         self.assertEqual(code, 0, output)
         self.assertIn("next command:", output)
@@ -284,15 +283,15 @@ class SetupSessionTests(FixtureMixin):
 
     def test_cancellation_and_eof_write_nothing(self):
         with self.assertRaises(ps.Cancelled):
-            self.run_setup(["next", "q"])
+            self.run_setup(["q"])
         self.assertFalse(self.config_path.exists())
         with self.assertRaises(ps.Cancelled):
-            self.run_setup(["next"])  # EOF at the first free answer
+            self.run_setup([])  # EOF at the first free answer
         self.assertFalse(self.config_path.exists())
 
     def test_no_confirmation_means_no_write(self):
         code, output, path = self.run_setup(
-            ["next"] + self.basics(str(self.next_model)) + ["n", "n"]
+            self.basics(str(self.next_model)) + ["n", "n"]
         )
         self.assertEqual(code, 3, output)
         self.assertFalse(path.exists())
@@ -306,7 +305,7 @@ class SetupSessionTests(FixtureMixin):
             "MAX_RUNNING_REQUESTS=6\n"
         )
         code, output, path = self.run_setup(
-            [""] + self.basics("") + ["n", "y"], existing=existing
+            self.basics("") + ["n", "y"], existing=existing
         )
         self.assertEqual(code, 0, output)
         saved = pc.read_env_file(path)
@@ -325,7 +324,7 @@ class SetupSessionTests(FixtureMixin):
             f"NIXL_STORAGE_BASE={pc.quote_value(str(self.nixl))}\n"
         )
         code, output, path = self.run_setup(
-            ["", "", str(self.venv), "", "", "", "", "0", "0", "", "", "n", "n"],
+            ["", str(self.venv), "", "", "", "", "0", "0", "", "", "n", "n"],
             existing=existing,
         )
         self.assertEqual(code, 3, output)
@@ -334,30 +333,29 @@ class SetupSessionTests(FixtureMixin):
         self.assertEqual(list(self.base.glob("pennyroyal-*.env")), [])
 
     def test_invalid_menu_selection_is_reasked_until_valid(self):
-        # The numbered profile menu prints BEFORE the question; a junk answer
-        # re-asks (no silent fallback) and selecting "3" picks 27b. The media
-        # preprocessing row is a menu too: entering it gives cpu, never a
-        # cuda id inferred from the host GPU index.
-        code, output, path = self.run_setup(
-            ["not-a-number", "3"]
-            + self.basics(str(self.dense_model), draft=str(self.draft_model))
-            + ["n", "y"]
-        )
+        # A junk answer at a menu re-asks (no silent fallback), and a number
+        # picks that row. The media preprocessing device is a menu: entering its
+        # cpu row gives cpu, never a cuda id inferred from the host GPU index.
+        # There is no model menu left to re-ask at -- the one profile is stated,
+        # not chosen -- so the wizard prints it as a line and moves on.
+        answers = self.basics(str(self.next_model))
+        answers[-1] = "not-a-number"  # the media menu rejects junk first
+        code, output, path = self.run_setup(answers + ["1"] + ["n", "y"])
         self.assertEqual(code, 0, output)
-        self.assertEqual(pc.read_env_file(path)[pc.PROFILE_KEY], "27b")
         self.assertIn("Pick one of the listed numbers", output)
-        menu = output.split("Model profile:")[1].split("Choice (")[0]
-        self.assertLess(menu.index("[1] next"), menu.index("[3] 27b"))
+        self.assertIn("Model profile: next", output)
+        self.assertNotIn("[2] next-plain", output)
         self.assertIn("Media preprocessing device", output)
+        self.assertEqual(pc.read_env_file(path)[pc.PROFILE_KEY], "next")
         self.assertEqual(pc.read_env_file(path)["SGLANG_MM_PREPROCESS_DEVICE"], "cpu")
 
     def test_enter_keeps_the_numbered_default_everywhere(self):
-        # Blank lines at every menu keep the documented default: the current
-        # default profile (Flash-Next native MTP + FR-Spec), media cpu,
-        # advanced declined, save confirmed. That profile needs no draft, so
-        # the wizard never asks for one.
+        # Blank lines at every menu keep the documented default: the one profile
+        # (Flash-Next native MTP + FR-Spec), media cpu, advanced declined, save
+        # confirmed. That profile needs no external draft, so the wizard never
+        # asks for one.
         code, output, path = self.run_setup(
-            [""] + self.basics(str(self.next_model)) + ["", ""]
+            self.basics(str(self.next_model)) + ["", ""]
         )
         self.assertEqual(code, 0, output)
         saved = pc.read_env_file(path)
@@ -383,7 +381,7 @@ class SetupSessionTests(FixtureMixin):
         ):
             gpu_answers = self.basics(str(self.next_model))
             gpu_answers[6] = "2"  # menu row 2 = GPU index 1
-            code, output, path = self.run_setup(["next"] + gpu_answers + ["n", "y"])
+            code, output, path = self.run_setup(gpu_answers + ["n", "y"])
             self.assertEqual(code, 0, output)
             self.assertIn("[1] GPU index 0 — NVIDIA RTX PRO 6000", output)
             self.assertIn("[2] GPU index 1 — NVIDIA Secondary", output)
@@ -393,8 +391,7 @@ class SetupSessionTests(FixtureMixin):
             gpu_answers = self.basics(str(self.next_model))
             gpu_answers[6] = "3"  # manual row, then the UUID
             code, output, path = self.run_setup(
-                ["next"]
-                + gpu_answers[:6]
+                gpu_answers[:6]
                 + ["3", "GPU-abcdef01-2345-6789-abcd-ef0123456789"]
                 + gpu_answers[7:]
                 + ["n", "y"]
@@ -420,7 +417,7 @@ class SetupSessionTests(FixtureMixin):
             gpu_answers = self.basics("")
             gpu_answers[6] = ""  # Enter keeps the saved GPU=1
             code, output, path = self.run_setup(
-                [""] + gpu_answers + ["n", "y"], existing=existing
+                gpu_answers + ["n", "y"], existing=existing
             )
             self.assertEqual(code, 0, output)
             # The saved GPU is not a listed menu row here (only index 0 is
@@ -442,10 +439,10 @@ class SetupSessionTests(FixtureMixin):
         compose = self.repo / pc.COMPOSE_RELPATH
         compose.parent.mkdir(parents=True, exist_ok=True)
         compose.write_text("services: {}\n")
-        (
-            host_root / pc.CONTAINER_DEFAULT_TARGET["next"].removeprefix("/models/")
-        ).mkdir(parents=True)
-        names = [n for n in ps.ordered_names("container") if n != "DRAFT_MODEL"]
+        (host_root / pc.CONTAINER_DEFAULT_TARGET.removeprefix("/models/")).mkdir(
+            parents=True
+        )
+        names = ps.ordered_names("container")
         given = {
             "HOST_MODELS_ROOT": str(host_root),
             "HOST_CACHE_BASE": str(self.base / "cache"),
@@ -453,7 +450,7 @@ class SetupSessionTests(FixtureMixin):
         }
         # After the fields: the advanced gate (Enter keeps its default 'no')
         # and the save gate (Enter keeps its default 'yes').
-        answers = ["1"] + [given.get(n, "") for n in names] + ["", ""]
+        answers = [given.get(n, "") for n in names] + ["", ""]
         out = io.StringIO()
         prompt = ps.Prompt(stdin=io.StringIO("\n".join(answers) + "\n"), stdout=out)
         code = ps.run_session(
@@ -466,7 +463,7 @@ class SetupSessionTests(FixtureMixin):
         )
         output = out.getvalue()
         self.assertEqual(code, 0, output)
-        self.assertIn("Model profile:\n  [1] next", output)
+        self.assertIn("Model profile: next", output)
         self.assertIn("Media preprocessing device (cpu or cuda:N):\n  [1] cpu", output)
         self.assertIn("  [1] yes\n  [2] no", output)
         settings = saved_settings(output)
@@ -483,9 +480,10 @@ class SetupSessionTests(FixtureMixin):
         self.assertEqual(plan.errors, [])
         # Cancel at the save gate writes nothing, same as native.
         cancel = self.base / "cancel.env"
-        answers = (
-            ["1"] + [given.get(n, "") for n in names] + ["", "2"]
-        )  # save gate: pick row 2 = no
+        answers = [given.get(n, "") for n in names] + [
+            "",
+            "2",
+        ]  # save gate: pick row 2 = no
         out2 = io.StringIO()
         code = ps.run_session(
             "container",
@@ -519,9 +517,7 @@ class SetupSessionTests(FixtureMixin):
         ):
             answers = self.basics("")
             answers[6] = ""  # Enter at the GPU menu
-            code, output, path = self.run_setup(
-                [""] + answers + ["n", "y"], existing=existing
-            )
+            code, output, path = self.run_setup(answers + ["n", "y"], existing=existing)
             self.assertEqual(code, 0, output)
             self.assertIn("where a device belongs", output)
             self.assertIn("Enter will use the default instead", output)
@@ -530,11 +526,7 @@ class SetupSessionTests(FixtureMixin):
             answers = self.basics("")
             answers[6] = "2"  # manual row, then an explicit UUID
             code, output, path = self.run_setup(
-                [""]
-                + answers[:6]
-                + ["2", "GPU-deadbeef-0000"]
-                + answers[7:]
-                + ["n", "y"],
+                answers[:6] + ["2", "GPU-deadbeef-0000"] + answers[7:] + ["n", "y"],
                 existing=existing,
             )
             self.assertEqual(code, 0, output)
@@ -545,7 +537,7 @@ class SetupSessionTests(FixtureMixin):
             answers[6] = "q"
             with self.assertRaises(ps.Cancelled):
                 self.run_setup(
-                    [""] + answers[:6] + ["q"], existing=existing, config_path=stale
+                    answers[:6] + ["q"], existing=existing, config_path=stale
                 )
             self.assertEqual(stale.read_text(), existing)
 
@@ -567,9 +559,7 @@ class SetupSessionTests(FixtureMixin):
         ):
             answers = self.basics("")
             answers[6] = ""  # Enter
-            code, output, path = self.run_setup(
-                [""] + answers + ["n", "y"], existing=existing
-            )
+            code, output, path = self.run_setup(answers + ["n", "y"], existing=existing)
             self.assertEqual(code, 0, output)
             self.assertNotIn("may not contain", output)
             self.assertIn("Enter keeps the current value", output)
@@ -582,7 +572,7 @@ class SetupSessionTests(FixtureMixin):
         # The save gate is a menu too: choosing 'no' writes nothing, and the
         # advanced gate's default is 'no'.
         code, output, path = self.run_setup(
-            ["next"] + self.basics(str(self.next_model)) + ["n", "2"]
+            self.basics(str(self.next_model)) + ["n", "2"]
         )
         self.assertEqual(code, 3, output)
         self.assertFalse(path.exists())
@@ -595,7 +585,7 @@ class SetupSessionTests(FixtureMixin):
         # with the plan saying what it selects. Declining the advanced section
         # never asks and never writes it: absence stays 'the recipe decides'.
         code, output, path = self.run_setup(
-            ["next"] + self.basics(str(self.next_model)) + ["n", "y"]
+            self.basics(str(self.next_model)) + ["n", "y"]
         )
         self.assertEqual(code, 0, output)
         # Declined: the menu was never printed and nothing was saved, so the
@@ -613,6 +603,7 @@ class SetupSessionTests(FixtureMixin):
             "",  # capacity, slots and KV cap: recipe defaults
             "",
             "",
+            "",  # Grafana Live: blank destination, so no token file question
             "",  # TP ranks and build jobs: recipe defaults
             "",
             "/opt/nixl",  # the free-text paths below have no default to keep
@@ -620,7 +611,7 @@ class SetupSessionTests(FixtureMixin):
             str(self.venv / "bin" / "python"),
         ]
         code, output, path = self.run_setup(
-            ["next"] + self.basics(str(self.next_model)) + ["y"] + advanced + ["y"]
+            self.basics(str(self.next_model)) + ["y"] + advanced + ["y"]
         )
         self.assertEqual(code, 0, output)
         menu = output.split("MTP width policy")[1].split("Choice (")[0]
@@ -644,8 +635,7 @@ class SetupSessionTests(FixtureMixin):
         # survives setup instead of resetting to the qualified default: Enter
         # here keeps fixed-w4 even though tiered is the recipe's own choice.
         code, output, path = self.run_setup(
-            [""]
-            + self.basics(str(self.next_model))
+            self.basics(str(self.next_model))
             + ["y"]
             + [
                 advanced[0],
@@ -667,37 +657,94 @@ class SetupSessionTests(FixtureMixin):
         self.assertEqual(code, 0, output)
         self.assertIn("Choice (Enter keeps [3] fixed-w4", output)
         self.assertEqual(pc.read_env_file(path)["PENNY_MTP_POLICY"], "fixed-w4")
-        # A saved native value does not obstruct the other profiles: 27b routes
-        # its own width, so setup neither asks about the selector nor refuses to
-        # save it. The key rides along unread, exactly as it does in a file an
-        # operator later switches back to a native profile with.
+        # A retired saved profile is a refusal, not a value to route around: the
+        # wizard names the correction, writes nothing, and leaves the file alone.
+        for retired in pc.RETIRED_PROFILES:
+            with self.subTest(profile=retired):
+                stale = self.base / f"{retired}.env"
+                existing = (
+                    f"{pc.PROFILE_KEY}={retired}\n"
+                    f"TARGET_MODEL={pc.quote_value(str(self.dense_model))}\n"
+                    f"DRAFT_MODEL={pc.quote_value(str(self.draft_model))}\n"
+                    f"CACHE_BASE={pc.quote_value(str(self.cache))}\n"
+                    f"NIXL_STORAGE_BASE={pc.quote_value(str(self.nixl))}\n"
+                    "PENNY_MTP_POLICY=fixed-w4\n"
+                )
+                before = sorted(self.base.glob("*.env"))
+                code, output, path = self.run_setup(
+                    self.basics(str(self.next_model)),
+                    existing=existing,
+                    config_path=stale,
+                )
+                self.assertEqual(code, 2, output)
+                self.assertIn(f"{retired} is retired in 3.3", output)
+                self.assertIn("next is the only profile", output)
+                self.assertEqual(stale.read_text(), existing)
+                self.assertEqual(
+                    sorted(path for path in self.base.glob("*.env") if path != stale),
+                    before,
+                )
+
+    def test_entering_the_width_policy_leaves_the_choice_to_the_recipe(self):
+        # The width policy is the one closed-set setting with no default of this
+        # utility's own, so Enter cannot be asked to freeze one of the three rows:
+        # it has to mean 'the recipe answers'. Nothing is saved and the plan says
+        # so for the topology in hand; a saved choice is still kept by Enter, and a
+        # saved blank stays a blank, which suppresses the shell in a way that
+        # absence does not.
+        advanced = [
+            "",  # PLE placement
+            str(self.base / "ple-snap"),  # snapshot path
+            "",  # WSL2 host memory
+            "",  # image cache directory
+            "",  # image cache budget
+            "",  # forward tools
+            "",  # MTP width policy: Enter, no row chosen
+            "",
+            "",
+            "",  # capacity, slots, KV cap
+            "",  # Grafana Live destination: blank, so no token file question
+            "",  # TP ranks
+            "",  # build jobs
+            "/opt/nixl",
+            str(self.venv / "bin" / "sglang"),
+            str(self.venv / "bin" / "python"),
+        ]
         code, output, path = self.run_setup(
-            ["3"]
-            + self.basics(str(self.dense_model), draft=str(self.draft_model))
-            + ["n", "y"],
-            existing=f"{pc.PROFILE_KEY}=27b\n"
-            f"TARGET_MODEL={pc.quote_value(str(self.dense_model))}\n"
-            f"DRAFT_MODEL={pc.quote_value(str(self.draft_model))}\n"
-            f"CACHE_BASE={pc.quote_value(str(self.cache))}\n"
-            f"NIXL_STORAGE_BASE={pc.quote_value(str(self.nixl))}\n"
-            "PENNY_MTP_POLICY=fixed-w4\n",
-            config_path=self.base / "hidden.env",
+            self.basics(str(self.next_model)) + ["y"] + advanced + ["y"]
         )
         self.assertEqual(code, 0, output)
-        asked = output.split("Review")[0]
-        self.assertNotIn("MTP width policy", asked)
-        self.assertNotIn("Fix one setting", output)
-        self.assertEqual(pc.read_env_file(path)["PENNY_MTP_POLICY"], "fixed-w4")
+        self.assertIn("Choice (Enter keeps the default", output)
+        self.assertNotIn("PENNY_MTP_POLICY", pc.read_env_file(path))
         plan = pc.build_plan(
             "native",
-            pc.load_config("native", path, {"PENNY_MTP_POLICY": "adaptive"}, self.repo),
-            {"PENNY_MTP_POLICY": "adaptive"},
+            pc.load_config("native", path, {}, self.repo),
+            {},
             repo_root=self.repo,
         )
         self.assertEqual(plan.errors, [])
-        self.assertEqual(
-            [line for line in plan.summary if "MTP width policy" in line], []
-        )
+        self.assertEqual(plan.origins["PENNY_MTP_POLICY"], "not set")
+        line = [line for line in plan.summary if "MTP width policy" in line][0]
+        self.assertIn("MTP width policy: recipe default", line)
+        self.assertIn("(unset: 3.3 single-GPU FR-Spec uses fixed-w4", line)
+        self.assertNotIn("--speculative", line)
+        # The blank the file already carries is a decision, so Enter keeps the
+        # blank (and the suppression it buys) instead of dropping the line.
+        for existing_value, wanted in (("", ""), ("adaptive", "adaptive")):
+            with self.subTest(existing=existing_value):
+                code, output, path = self.run_setup(
+                    self.basics(str(self.next_model)) + ["y"] + advanced + ["y"],
+                    existing=f"{pc.PROFILE_KEY}=next\n"
+                    f"TARGET_MODEL={pc.quote_value(str(self.next_model))}\n"
+                    f"CACHE_BASE={pc.quote_value(str(self.cache))}\n"
+                    f"NIXL_STORAGE_BASE={pc.quote_value(str(self.nixl))}\n"
+                    f"PENNY_MTP_POLICY={existing_value}\n",
+                    config_path=self.base / f"kept-{wanted or 'blank'}.env",
+                )
+                self.assertEqual(code, 0, output)
+                saved = pc.read_env_file(path)
+                self.assertIn("PENNY_MTP_POLICY", saved)
+                self.assertEqual(saved["PENNY_MTP_POLICY"], wanted)
 
     def test_media_menu_shows_cpu_model_gpu_saved_and_manual_rows(self):
         base = self.basics(str(self.next_model))
@@ -709,8 +756,7 @@ class SetupSessionTests(FixtureMixin):
         # the manual row asks for a NUMERIC logical index and stores cuda:N;
         # 'cuda:1' typed by hand also lands on cuda:1; junk is re-asked.
         code, output, path = self.run_setup(
-            ["next"]
-            + base[:9]
+            base[:9]
             + ["3", "junk", "1"]
             + [
                 "y",  # yes to the advanced section
@@ -724,6 +770,8 @@ class SetupSessionTests(FixtureMixin):
                 "",
                 "",
                 "",
+                "",
+                "",  # Grafana Live: a blank destination asks no token question
                 "",
                 "",  # capacity/TP/build jobs: Enter = blank
                 "/opt/nixl",  # advanced free-text paths below...
@@ -750,7 +798,7 @@ class SetupSessionTests(FixtureMixin):
 
     def test_saved_online_fp8_opt_out_survives_reruns_without_being_asked(self):
         base = self.basics(str(self.next_model))
-        code, output, path = self.run_setup(["next"] + base + ["n", "y"])
+        code, output, path = self.run_setup(base + ["n", "y"])
         self.assertEqual(code, 0, output)
         saved = pc.read_env_file(path)
         self.assertNotIn("SGLANG_SM120_ONLINE_MXFP8", saved)
@@ -765,9 +813,7 @@ class SetupSessionTests(FixtureMixin):
             )
             + "\nSGLANG_SM120_ONLINE_MXFP8=false\n"
         )
-        code, output, path = self.run_setup(
-            ["next"] + base + ["n", "y"], existing=existing
-        )
+        code, output, path = self.run_setup(base + ["n", "y"], existing=existing)
         self.assertEqual(code, 0, output)
         self.assertNotIn("Online FP8", output)
         self.assertEqual(pc.read_env_file(path)["SGLANG_SM120_ONLINE_MXFP8"], "false")
@@ -776,7 +822,7 @@ class SetupSessionTests(FixtureMixin):
         # Declined advanced section: the question is never asked and nothing is
         # saved, so the default allocator stays untouched.
         code, output, path = self.run_setup(
-            ["next"] + self.basics(str(self.next_model)) + ["n", "y"]
+            self.basics(str(self.next_model)) + ["n", "y"]
         )
         self.assertEqual(code, 0, output)
         self.assertNotIn("WSL2 host-memory workaround", output)
@@ -794,6 +840,7 @@ class SetupSessionTests(FixtureMixin):
             "",
             "",
             "",
+            "",  # Grafana Live: blank destination, no token file question
             "",
             "",
             "/opt/nixl",
@@ -801,7 +848,7 @@ class SetupSessionTests(FixtureMixin):
             str(self.venv / "bin" / "python"),
         ]
         code, output, path = self.run_setup(
-            ["next"] + self.basics(str(self.next_model)) + ["y"] + advanced + ["y"]
+            self.basics(str(self.next_model)) + ["y"] + advanced + ["y"]
         )
         self.assertEqual(code, 0, output)
         asked = output.split("Review")[0]
@@ -821,8 +868,7 @@ class SetupSessionTests(FixtureMixin):
         # is a fresh timestamped sibling of the requested path, so the check
         # reads the file the wizard itself says it Saved (via run_setup).
         code, output, path = self.run_setup(
-            ["next"]
-            + self.basics(str(self.next_model))
+            self.basics(str(self.next_model))
             + ["y"]
             + advanced[:2]
             + ["no"]
@@ -853,9 +899,7 @@ class SetupSessionTests(FixtureMixin):
         )
         keeps = self.basics("")
         keeps[6] = "0,1,2"  # cuda:2 is a third card beside the one model rank
-        code, output, path = self.run_setup(
-            [""] + keeps + ["n", "y"], existing=existing
-        )
+        code, output, path = self.run_setup(keeps + ["n", "y"], existing=existing)
         self.assertEqual(code, 0, output)
         self.assertIn("[3] cuda:2 — the device saved in this file", output)
         self.assertEqual(
@@ -864,7 +908,7 @@ class SetupSessionTests(FixtureMixin):
         # 'q' at the media menu cancels through the shared _read contract and
         # the existing file stays byte-for-byte as it was.
         with self.assertRaises(ps.Cancelled):
-            self.run_setup([""] + self.basics("")[:9] + ["q"], existing=existing)
+            self.run_setup(self.basics("")[:9] + ["q"], existing=existing)
         self.assertEqual(self.config_path.read_text(), existing)
         self.assertEqual(
             len(list(self.base.glob("pennyroyal-*.env"))),
@@ -878,16 +922,16 @@ class SetupSessionTests(FixtureMixin):
         # First Enter would keep the junk saved value; it is rejected, the
         # second Enter is refused outright, and only an explicit pick passes.
         code, output, path = self.run_setup(
-            [""] + self.basics("")[:9] + ["", "", "1"] + ["n", "y"], existing=broken
+            self.basics("")[:9] + ["", "", "1"] + ["n", "y"], existing=broken
         )
         self.assertEqual(code, 0, output)
         self.assertIn("must be cpu or cuda:N, got 'GPUs'", output)
         self.assertEqual(pc.read_env_file(path)["SGLANG_MM_PREPROCESS_DEVICE"], "cpu")
 
-    def test_saved_container_prefixed_profile_preselects_the_right_row(self):
+    def test_a_saved_container_prefixed_profile_still_means_next(self):
         # Older files may hold PENNYROYAL_PROFILE=container:next. The wizard
-        # normalizes it through validate_profile BEFORE the menu default and
-        # the profile-target lookup, and saves the canonical name.
+        # normalizes it through the shared validator and saves the canonical
+        # name; the prefixed spelling is never a reason to refuse the file.
         existing = (
             f"{pc.PROFILE_KEY}=container:next\n"
             f"TARGET_MODEL={pc.quote_value(str(self.next_model))}\n"
@@ -895,37 +939,61 @@ class SetupSessionTests(FixtureMixin):
             f"NIXL_STORAGE_BASE={pc.quote_value(str(self.nixl))}\n"
         )
         code, output, path = self.run_setup(
-            [""] + self.basics("") + ["n", "y"], existing=existing
+            self.basics("") + ["n", "y"], existing=existing
         )
         self.assertEqual(code, 0, output)
-        self.assertIn("Enter keeps [1] next", output)
+        self.assertIn("Model profile: next", output)
         self.assertEqual(pc.read_env_file(path)[pc.PROFILE_KEY], "next")
 
-    def test_invalid_saved_profile_forces_a_choice_instead_of_crashing(self):
-        # Enter must not return the junk saved value or crash the later
-        # CONTAINER_DEFAULT_TARGET lookup: the wizard explains, re-asks, and
-        # only proceeds after a valid selection.
+    def test_an_invalid_saved_profile_is_refused_without_writing(self):
+        # A name this release does not serve stops the session: no menu to
+        # crash on, no junk value written back, and the correction names next.
+        # The same precedence the loader uses -- a saved line beats an exported
+        # one, and an exported retired name is refused too, because load_config
+        # would refuse it on the next --check.
         existing = f"{pc.PROFILE_KEY}=container:weird\n"
-        # First Enter returns the menu's stated fallback ('next' here is not
-        # yet a valid saved value, so choose returns it and validation runs);
-        # the re-ask consumes the second answer '1' before the fields start.
+        stale = self.base / "stale.env"
         code, output, path = self.run_setup(
-            ["1"] + self.basics(str(self.next_model)) + ["n", "y"], existing=existing
+            self.basics(str(self.next_model)) + ["n", "y"],
+            existing=existing,
+            config_path=stale,
+        )
+        self.assertEqual(code, 2, output)
+        self.assertIn("Profile from the saved file is unusable", output)
+        self.assertIn("unknown profile", output)
+        self.assertIn("next is the only profile", output)
+        self.assertEqual(stale.read_text(), existing)
+        self.assertEqual(list(self.base.glob("*.env")), [stale])
+        # No saved selector, retired ambient one: refused, not rewritten.
+        ambient = self.base / "ambient.env"
+        code, output, path = self.run_setup(
+            self.basics(str(self.next_model)) + ["n", "y"],
+            existing="TARGET_MODEL=x\n",
+            config_path=ambient,
+            environ={pc.PROFILE_KEY: "27b"},
+        )
+        self.assertEqual(code, 2, output)
+        self.assertIn("Profile from the PENNYROYAL_PROFILE environment", output)
+        self.assertIn("27b is retired in 3.3", output)
+        self.assertEqual(ambient.read_text(), "TARGET_MODEL=x\n")
+        # An explicit saved next still wins over an ambient retired name.
+        saved_next = self.base / "saved-next.env"
+        code, output, path = self.run_setup(
+            self.basics("") + ["n", "y"],
+            existing=f"{pc.PROFILE_KEY}=next\n"
+            f"TARGET_MODEL={pc.quote_value(str(self.next_model))}\n"
+            f"CACHE_BASE={pc.quote_value(str(self.cache))}\n"
+            f"NIXL_STORAGE_BASE={pc.quote_value(str(self.nixl))}\n",
+            config_path=saved_next,
+            environ={pc.PROFILE_KEY: "27b"},
         )
         self.assertEqual(code, 0, output)
-        self.assertIn("Saved profile is unusable", output)
-        self.assertIn("unknown profile", output)
+        self.assertIn("Model profile: next", output)
         self.assertEqual(pc.read_env_file(path)[pc.PROFILE_KEY], "next")
-        # Cancelling at the re-ask writes nothing.
-        stale = self.base / "stale.env"
-        stale.write_text(existing)
-        with self.assertRaises(ps.Cancelled):
-            self.run_setup(["q"], existing=existing, config_path=stale)
-        self.assertEqual(stale.read_text(), existing)
 
     def test_written_file_survives_spaces_and_dollars(self):
         tricky = str(self.custom_model)
-        code, output, path = self.run_setup(["next"] + self.basics(tricky) + ["n", "y"])
+        code, output, path = self.run_setup(self.basics(tricky) + ["n", "y"])
         self.assertEqual(code, 0, output)
         self.assertEqual(pc.read_env_file(path)["TARGET_MODEL"], tricky)
 
@@ -958,9 +1026,7 @@ class SetupSessionTests(FixtureMixin):
             stdin=io.StringIO(
                 "".join(
                     line + "\n"
-                    for line in ["next"]
-                    + self.basics(str(self.next_model))
-                    + ["n", "y"]
+                    for line in self.basics(str(self.next_model)) + ["n", "y"]
                 )
             ),
             stdout=out,
@@ -1023,7 +1089,7 @@ class SetupSessionTests(FixtureMixin):
             "MAX_RUNNING_REQUESTS=\n"
         )
         code, output, path = self.run_setup(
-            ["", "", str(self.venv), "", "", "", "", "0", "0", "", "", "n", "y"],
+            ["", str(self.venv), "", "", "", "", "0", "0", "", "", "n", "y"],
             existing=existing,
         )
         self.assertEqual(code, 0, output)
@@ -1044,7 +1110,7 @@ class SetupSessionTests(FixtureMixin):
         # The mirror case: an optional key never saved is written as absent,
         # and absence keeps meaning 'inherit from the environment'.
         code, output, path = self.run_setup(
-            ["next"] + self.basics(str(self.next_model)) + ["n", "y"]
+            self.basics(str(self.next_model)) + ["n", "y"]
         )
         self.assertEqual(code, 0, output)
         saved = pc.read_env_file(path)
@@ -1065,7 +1131,7 @@ class SetupSessionTests(FixtureMixin):
         # The validation gate is a numbered menu; picking the cancel row
         # (Enter keeps it) leaves the file byte-for-byte untouched.
         code, output, path = self.run_setup(
-            ["next"] + self.basics("") + ["n", ""], existing=existing
+            self.basics("") + ["n", ""], existing=existing
         )
         self.assertEqual(code, 3, output)
         self.assertTrue(path.exists())
@@ -1083,8 +1149,7 @@ class SetupSessionTests(FixtureMixin):
             f"{pc.PROFILE_KEY}=next\n" "TARGET_MODEL=/definitely-missing-penny-model\n"
         )
         code, output, path = self.run_setup(
-            ["next"]
-            + self.basics("")
+            self.basics("")
             + ["n", "1", str(self.next_model), "y"],  # menu row: re-enter TARGET_MODEL
             existing=existing,
         )
@@ -1093,7 +1158,7 @@ class SetupSessionTests(FixtureMixin):
 
     def test_invalid_proposal_can_be_saved_anyway_after_warning(self):
         code, output, path = self.run_setup(
-            ["next"] + self.basics("/definitely-missing-penny-model") + ["n", "2", "y"]
+            self.basics("/definitely-missing-penny-model") + ["n", "2", "y"]
         )  # row 2 = save anyway
         self.assertEqual(code, 0, output)
         self.assertIn("Saving despite the errors", output)
@@ -1115,7 +1180,7 @@ class SetupSessionTests(FixtureMixin):
         # correction it offers is the existing question: the ordered pair typed
         # there is what the native launcher exports and the recipe launches.
         code, output, path = self.run_setup(
-            [""] + self.basics("") + ["n", "1", "0,1", "y"],
+            self.basics("") + ["n", "1", "0,1", "y"],
             existing=self.tp2_one_device_file(),
         )
         self.assertEqual(code, 0, output)
@@ -1138,7 +1203,7 @@ class SetupSessionTests(FixtureMixin):
         host_root.mkdir()
         (self.base / "cache").mkdir(exist_ok=True)
         (self.base / "nixl").mkdir(exist_ok=True)
-        default_target = pc.CONTAINER_DEFAULT_TARGET["next"].removeprefix("/models/")
+        default_target = pc.CONTAINER_DEFAULT_TARGET.removeprefix("/models/")
         (host_root / default_target).mkdir(parents=True)
         launch = self.base / "launch out"
         existing = "\n".join(
@@ -1153,16 +1218,14 @@ class SetupSessionTests(FixtureMixin):
             )
         )
         self.config_path.write_text(existing + "\n")
-        names = [n for n in ps.ordered_names("container") if n != "DRAFT_MODEL"]
+        names = ps.ordered_names("container")
         out = io.StringIO()
         code = ps.run_session(
             "container",
             self.config_path,
             {},
             ps.Prompt(
-                stdin=io.StringIO(
-                    "\n".join(["1"] + [""] * len(names) + ["n", "2"]) + "\n"
-                ),
+                stdin=io.StringIO("\n".join([""] * len(names) + ["n", "2"]) + "\n"),
                 stdout=out,
             ),
             self.repo,
@@ -1190,9 +1253,9 @@ class SetupSessionTests(FixtureMixin):
         host_root.mkdir()
         (self.base / "cache").mkdir(exist_ok=True)
         (self.base / "nixl").mkdir(exist_ok=True)
-        default_target = pc.CONTAINER_DEFAULT_TARGET["next"].removeprefix("/models/")
+        default_target = pc.CONTAINER_DEFAULT_TARGET.removeprefix("/models/")
         (host_root / default_target).mkdir(parents=True)
-        names = [n for n in ps.ordered_names("container") if n != "DRAFT_MODEL"]
+        names = ps.ordered_names("container")
         given = {
             "HOST_MODELS_ROOT": str(host_root),
             "HOST_CACHE_BASE": str(self.base / "cache"),
@@ -1203,7 +1266,7 @@ class SetupSessionTests(FixtureMixin):
             "TP_SIZE": "2",
             "PENNY_MOE_RUNNER_BACKEND": "flashinfer_sm12x_nvfp4",
         }
-        answers = ["1"] + [given.get(n, "") for n in names] + ["", ""]
+        answers = [given.get(n, "") for n in names] + ["", ""]
         out = io.StringIO()
         code = ps.run_session(
             "container",
@@ -1244,7 +1307,7 @@ class SetupSessionTests(FixtureMixin):
         host_root.mkdir()
         (self.base / "cache").mkdir(exist_ok=True)
         (self.base / "nixl").mkdir(exist_ok=True)
-        default_target = pc.CONTAINER_DEFAULT_TARGET["next"].removeprefix("/models/")
+        default_target = pc.CONTAINER_DEFAULT_TARGET.removeprefix("/models/")
         (host_root / default_target).mkdir(parents=True)
         return {
             "HOST_MODELS_ROOT": str(host_root),
@@ -1264,8 +1327,8 @@ class SetupSessionTests(FixtureMixin):
         The tail is the advanced gate and then the save (or, on a proposal that
         cannot launch, the fix menu): the tests below pick the row they mean.
         """
-        names = [n for n in ps.ordered_names("container") if n != "DRAFT_MODEL"]
-        answers = ["1"] + [given.get(name, "") for name in names] + list(tail)
+        names = ps.ordered_names("container")
+        answers = [given.get(name, "") for name in names] + list(tail)
         out = io.StringIO()
         code = ps.run_session(
             "container",
@@ -1376,9 +1439,7 @@ class SetupSessionTests(FixtureMixin):
         )
         answers = self.basics("")
         answers[6] = "0,1"  # the two cards are there; only the scales are wrong
-        code, output, path = self.run_setup(
-            [""] + answers + ["n", "2"], existing=existing
-        )
+        code, output, path = self.run_setup(answers + ["n", "2"], existing=existing)
         self.assertEqual(code, 3, output)
         self.assertIn("packed scales are single-rank", output)
         self.assertIn(str(self.config_path), output)
@@ -1393,7 +1454,7 @@ class SetupSessionTests(FixtureMixin):
         # was. (An unrelated invalid setting keeps its 'save anyway' row, above.)
         existing = self.tp2_one_device_file()
         code, output, path = self.run_setup(
-            [""] + self.basics("") + ["n", "2"], existing=existing
+            self.basics("") + ["n", "2"], existing=existing
         )
         self.assertEqual(code, 3, output)
         self.assertIn("Not saveable as-is", output)
@@ -1406,7 +1467,7 @@ class SetupSessionTests(FixtureMixin):
         # and python programs, the image, the runtime identity, the NIXL
         # prefix, and the compile jobs wait for the advanced section.
         code, output, path = self.run_setup(
-            ["next"] + self.basics(str(self.next_model)) + ["n", "y"]
+            self.basics(str(self.next_model)) + ["n", "y"]
         )
         self.assertEqual(code, 0, output)
         for absent in (
@@ -1430,7 +1491,7 @@ class SetupSessionTests(FixtureMixin):
         # NIXL budget is a GiB disk cap whose 0 means unlimited, and the
         # compiled-cache folder is neither.
         code, output, path = self.run_setup(
-            ["next"] + self.basics(str(self.next_model)) + ["n", "y"]
+            self.basics(str(self.next_model)) + ["n", "y"]
         )
         self.assertEqual(code, 0, output)
         # The configurator says what it is: an early BETA, not a finished UI.
@@ -1468,6 +1529,7 @@ class SetupSessionTests(FixtureMixin):
             "",
             "",
             "",  # capacity, slots, KV cap: recipe defaults
+            "",  # Grafana Live: blank destination, no token file question
             "",
             "",  # TP ranks and build jobs: recipe defaults
             "/opt/nixl",
@@ -1483,7 +1545,7 @@ class SetupSessionTests(FixtureMixin):
             f"{pc.MM_CACHE_SIZE_KEY}=512\n"
         )
         code, output, path = self.run_setup(
-            [""] + self.basics("") + ["y"] + advanced + ["y"], existing=existing
+            self.basics("") + ["y"] + advanced + ["y"], existing=existing
         )
         self.assertEqual(code, 0, output)
         self.assertIn(
@@ -1514,11 +1576,10 @@ class SetupSessionTests(FixtureMixin):
         # Enter keeps a saved pair, so the clear word is the only way back; the
         # explicit blank it saves has to beat a value the caller's shell carries.
         code, output, path = self.run_setup(
-            [""]
-            + self.basics("")
+            self.basics("")
             + ["y"]
             + [advanced[0], advanced[1], advanced[2], "none", "off"]
-            + advanced[6:]
+            + advanced[7:]
             + ["y"],
             existing=existing,
             config_path=self.base / "cache-cleared.env",
@@ -1540,6 +1601,390 @@ class SetupSessionTests(FixtureMixin):
         self.assertEqual(cleared.errors, [])
         self.assertEqual(cleared.env[pc.MM_CACHE_DIR_KEY], "")
         self.assertIn("image preprocessing cache: off", "\n".join(cleared.summary))
+
+    def run_labeled_setup(
+        self,
+        answers: dict[str, str],
+        existing: str | None = None,
+        environ: dict[str, str] | None = None,
+        config_path: Path | None = None,
+    ) -> tuple[int, str, Path]:
+        """One native session answered by the question printed, not by position.
+
+        The Grafana Live token path is only asked once a destination has been
+        named, so how many questions this session asks depends on the answer to
+        an earlier one; a positional answer list cannot describe it. Anything not
+        named here keeps the default the wizard offers, so the three values with
+        no default of their own are named, plus whatever a given test is probing.
+        """
+        path = config_path or self.config_path
+        if existing is not None:
+            path.write_text(existing)
+        given = {
+            "Your Python environment folder (the one with bin/sglang)": str(self.venv),
+            "Downloaded target model directory": str(self.next_model),
+            "Folder for the compiled and runtime caches": str(self.cache),
+            "Folder for the persistent NIXL cache on disk": str(self.nixl),
+            "Prepared NVMe PLE snapshot directory": "/ple-unused",
+            "Expert: where NIXL is installed": "/opt/nixl",
+            "Expert: the exact sglang program to run": str(
+                self.venv / "bin" / "sglang"
+            ),
+            "Expert: the exact python program to run": str(
+                self.venv / "bin" / "python"
+            ),
+            "Configure the advanced section": "yes",
+            **answers,
+        }
+        stream = io.StringIO()
+        code = ps.run_session(
+            "native",
+            path,
+            dict(environ or {}),
+            ps.Prompt(stdin=AnswersByLabel(stream, given), stdout=stream),
+            self.repo,
+            home=self.base / "isolated-home",
+        )
+        output = stream.getvalue()
+        return code, output, saved_settings(output) if code == 0 else path
+
+    def test_grafana_live_waits_for_the_advanced_section_and_saves_the_pair(self):
+        # A normal first run is not asked about monitoring: the pair lives in the
+        # advanced section, and declining it neither asks about it nor writes it.
+        code, output, path = self.run_labeled_setup(
+            {"Configure the advanced section": "no"}
+        )
+        self.assertEqual(code, 0, output)
+        self.assertNotIn("Grafana Live push URL", output)
+        saved = pc.read_env_file(path)
+        for name in pc.GRAFANA_LIVE_KEYS:
+            self.assertNotIn(name, saved)
+
+        url = "wss://grafana.example.org/api/live/push/pennyroyal"
+        token_file = "/run/secrets/grafana-live.token"
+        code, output, path = self.run_labeled_setup(
+            {
+                "Grafana Live push URL": url,
+                "Grafana Live token file path": token_file,
+            }
+        )
+        self.assertEqual(code, 0, output)
+        saved = pc.read_env_file(path)
+        self.assertEqual(saved[pc.GRAFANA_LIVE_URL_KEY], url)
+        self.assertEqual(saved[pc.GRAFANA_LIVE_TOKEN_FILE_KEY], token_file)
+        plan = pc.build_plan(
+            "native",
+            pc.load_config("native", path, {}, self.repo),
+            {},
+            repo_root=self.repo,
+        )
+        self.assertEqual(plan.errors, [])
+        self.assertIn(
+            f"Grafana Live: configured to push to {url}", "\n".join(plan.summary)
+        )
+        # Enter keeps a saved pair, so a rerun that answers nothing writes the
+        # same two lines instead of quietly dropping the destination.
+        code, output, path = self.run_labeled_setup(
+            {},
+            existing=(
+                f"{pc.PROFILE_KEY}=next\n"
+                f"TARGET_MODEL={pc.quote_value(str(self.next_model))}\n"
+                f"CACHE_BASE={pc.quote_value(str(self.cache))}\n"
+                f"NIXL_STORAGE_BASE={pc.quote_value(str(self.nixl))}\n"
+                f"{pc.GRAFANA_LIVE_URL_KEY}={url}\n"
+                f"{pc.GRAFANA_LIVE_TOKEN_FILE_KEY}={token_file}\n"
+            ),
+            config_path=self.base / "live-kept.env",
+        )
+        self.assertEqual(code, 0, output)
+        kept = pc.read_env_file(path)
+        self.assertEqual(kept[pc.GRAFANA_LIVE_URL_KEY], url)
+        self.assertEqual(kept[pc.GRAFANA_LIVE_TOKEN_FILE_KEY], token_file)
+
+    def test_no_token_path_question_without_a_destination(self):
+        # Live is off, so the credential has nothing to name: the second question
+        # is never asked, and nothing about the pair reaches the file.
+        code, output, path = self.run_labeled_setup({})
+        self.assertEqual(code, 0, output)
+        self.assertIn("Grafana Live push URL", output)
+        self.assertNotIn("Grafana Live token file path", output)
+        saved = pc.read_env_file(path)
+        for name in pc.GRAFANA_LIVE_KEYS:
+            self.assertNotIn(name, saved)
+
+    def test_clearing_the_live_pair_beats_a_shell_that_still_carries_it(self):
+        # Enter keeps a saved answer, so `none` is the usable way back to off, and
+        # the explicit blank it writes has to beat the pair the caller's shell
+        # exports for a launch that was never asked to push anywhere.
+        url = "wss://grafana.example.org/api/live/push/pennyroyal"
+        token_file = "/run/secrets/grafana-live.token"
+        ambient = {
+            pc.GRAFANA_LIVE_URL_KEY: url,
+            pc.GRAFANA_LIVE_TOKEN_FILE_KEY: token_file,
+        }
+        code, output, path = self.run_labeled_setup(
+            {"Grafana Live push URL": "none"},
+            existing=(
+                f"{pc.PROFILE_KEY}=next\n"
+                f"TARGET_MODEL={pc.quote_value(str(self.next_model))}\n"
+                f"CACHE_BASE={pc.quote_value(str(self.cache))}\n"
+                f"NIXL_STORAGE_BASE={pc.quote_value(str(self.nixl))}\n"
+                f"{pc.GRAFANA_LIVE_URL_KEY}={url}\n"
+                f"{pc.GRAFANA_LIVE_TOKEN_FILE_KEY}={token_file}\n"
+            ),
+            environ=ambient,
+            config_path=self.base / "live-cleared.env",
+        )
+        self.assertEqual(code, 0, output)
+        # One word at the destination turns the pair off, and the credential goes
+        # with it without asking: both halves are written as the explicit blanks
+        # that beat the shell, rather than left unsaid for it to answer.
+        self.assertIn("Grafana Live push URL", output)
+        self.assertNotIn("Grafana Live token file path", output)
+        saved = pc.read_env_file(path)
+        self.assertEqual(saved[pc.GRAFANA_LIVE_URL_KEY], "")
+        self.assertEqual(saved[pc.GRAFANA_LIVE_TOKEN_FILE_KEY], "")
+        plan = pc.build_plan(
+            "native",
+            pc.load_config("native", path, ambient, self.repo),
+            ambient,
+            repo_root=self.repo,
+        )
+        self.assertEqual(plan.errors, [])
+        self.assertEqual(plan.env[pc.GRAFANA_LIVE_URL_KEY], "")
+        self.assertEqual(plan.env[pc.GRAFANA_LIVE_TOKEN_FILE_KEY], "")
+        self.assertIn("Grafana Live: off", "\n".join(plan.summary))
+
+    def test_a_destination_without_a_token_file_stops_the_save_by_name(self):
+        # Half a pair is not written on a maybe: the wizard names the missing
+        # setting and the menu row that repairs it, and cancelling the menu leaves
+        # no file behind at all.
+        url = "wss://grafana.example.org/api/live/push/pennyroyal"
+        code, output, path = self.run_labeled_setup(
+            {
+                "Grafana Live push URL": url,
+                "Fix one setting, save anyway, or cancel": "c",
+            },
+            config_path=self.base / "live-half.env",
+        )
+        self.assertEqual(code, 3, output)
+        self.assertIn(
+            f"{pc.GRAFANA_LIVE_URL_KEY} needs {pc.GRAFANA_LIVE_TOKEN_FILE_KEY}", output
+        )
+        self.assertIn(f"re-enter {pc.GRAFANA_LIVE_TOKEN_FILE_KEY}", output)
+        # Not a thing to save anyway: the folder this writes would be one that
+        # fails at the first push, so the wizard repairs it or writes nothing.
+        self.assertIn("Not saveable as-is", output)
+        self.assertNotIn("save despite these errors", output)
+        self.assertFalse(path.exists())
+
+    def test_a_refused_live_answer_is_never_printed_back(self):
+        # The wizard refuses a bad Live answer without repeating it, because the
+        # likely bad answer is the secret itself: the review listing, the refusal
+        # line and the written file all stay free of what was typed. Positional
+        # answers here, because a re-ask has to be answered with something else.
+        secret = "SENTINELtypedanswer"
+        advanced = [
+            "",  # PLE placement menu: Enter keeps ram
+            "/ple-unused",  # the snapshot path it asks for next
+            "",  # WSL2 host memory
+            "",  # image cache directory: blank leaves it off
+            "",  # image cache budget: blank keeps the runtime's own default
+            "",  # forward tools
+            "",  # MTP width policy: the qualified tiered
+            "",
+            "",
+            "",  # capacity, slots, KV cap: recipe defaults
+            f"wss://user:{secret}@host/api/live/push/pennyroyal",  # refused
+            "wss://grafana.example.org/api/live/push/pennyroyal",  # the answer
+            secret,  # a pasted token where the path belongs: refused
+            "/run/secrets/grafana-live.token",  # the answer
+            "",
+            "",  # TP ranks and build jobs: recipe defaults
+            "/opt/nixl",
+            str(self.venv / "bin" / "sglang"),
+            str(self.venv / "bin" / "python"),
+        ]
+        code, output, path = self.run_setup(
+            self.basics(str(self.next_model)) + ["y"] + advanced + ["y"]
+        )
+        self.assertEqual(code, 0, output)
+        self.assertIn("PENNY_GRAFANA_LIVE_URL must be a ws://", output)
+        self.assertIn("PENNY_GRAFANA_LIVE_TOKEN_FILE must be the absolute path", output)
+        self.assertNotIn(secret, output)
+        saved = pc.read_env_file(path)
+        self.assertEqual(
+            saved[pc.GRAFANA_LIVE_URL_KEY],
+            "wss://grafana.example.org/api/live/push/pennyroyal",
+        )
+        self.assertEqual(
+            saved[pc.GRAFANA_LIVE_TOKEN_FILE_KEY], "/run/secrets/grafana-live.token"
+        )
+        self.assertNotIn(secret, path.read_text())
+
+    def test_a_shell_value_the_plan_refused_is_not_offered_back_as_a_default(self):
+        # The repair menu re-asks with the current value as the default, and the
+        # current value may have come from the caller's shell, unvalidated, and may
+        # BE the secret: a refused one is not offered, and not printed. The refusal
+        # says which source it came from instead.
+        secret = "SENTINELinherited"
+        url = "wss://grafana.example.org/api/live/push/pennyroyal"
+        code, output, path = self.run_labeled_setup(
+            {"Fix one setting, save anyway, or cancel": "c"},
+            existing=(
+                f"{pc.PROFILE_KEY}=next\n"
+                f"TARGET_MODEL={pc.quote_value(str(self.next_model))}\n"
+                f"CACHE_BASE={pc.quote_value(str(self.cache))}\n"
+                f"NIXL_STORAGE_BASE={pc.quote_value(str(self.nixl))}\n"
+                f"{pc.GRAFANA_LIVE_URL_KEY}={url}\n"
+            ),
+            environ={pc.GRAFANA_LIVE_TOKEN_FILE_KEY: secret},
+            config_path=self.base / "live-inherited.env",
+        )
+        self.assertEqual(code, 3, output)
+        self.assertIn(
+            f"inherited environment: {pc.GRAFANA_LIVE_TOKEN_FILE_KEY}", output
+        )
+        self.assertNotIn(secret, output)
+        # And nothing was written: the file that came in is the file still there.
+        self.assertIn("nothing was written", output)
+        self.assertIn(f"{pc.GRAFANA_LIVE_URL_KEY}={url}", path.read_text())
+
+    def test_a_hand_edited_live_pair_is_refused_at_the_read(self):
+        # The saved file is the one input the wizard reads before it decides what
+        # to ask, and it copies an unanswered question straight from there into the
+        # review listing. An operator who edited in a URL with the credential in
+        # it, and pasted the token where the path belongs, has to be refused at the
+        # read — with neither value printed, in either section, and nothing written
+        # to the file they trusted.
+        secret = "SENTINELhandedited"
+        head = (
+            f"{pc.PROFILE_KEY}=next\n"
+            f"TARGET_MODEL={pc.quote_value(str(self.next_model))}\n"
+            f"VENV_PATH={pc.quote_value(str(self.venv))}\n"
+            f"CACHE_BASE={pc.quote_value(str(self.cache))}\n"
+            f"NIXL_STORAGE_BASE={pc.quote_value(str(self.nixl))}\n"
+        )
+        bad_pair = head + (
+            f"{pc.GRAFANA_LIVE_URL_KEY}=wss://user:{secret}@host/api/live/push/x\n"
+            f"{pc.GRAFANA_LIVE_TOKEN_FILE_KEY}={secret}\n"
+        )
+        bad_token = head + (
+            "wss://host/api/live/push/x\n".replace(
+                "wss://host", f"{pc.GRAFANA_LIVE_URL_KEY}=wss://host"
+            )
+            + f"{pc.GRAFANA_LIVE_TOKEN_FILE_KEY}={secret}\n"
+        )
+        for advanced, existing, named in (
+            ("no", bad_pair, pc.GRAFANA_LIVE_URL_KEY),
+            ("yes", bad_pair, pc.GRAFANA_LIVE_URL_KEY),
+            ("no", bad_token, pc.GRAFANA_LIVE_TOKEN_FILE_KEY),
+        ):
+            with self.subTest(advanced=advanced, key=named):
+                code, output, path = self.run_labeled_setup(
+                    {"Configure the advanced section": advanced},
+                    existing=existing,
+                    config_path=self.base / f"live-edited-{advanced}-{named}.env",
+                )
+                self.assertEqual(code, 2, output)
+                # Named, by the setting and by where the value came from, and the
+                # value itself nowhere; the wizard stops before the review listing
+                # rather than printing the secret it cannot use.
+                self.assertIn("the saved file", output)
+                self.assertIn(f"{named} must be", output)
+                self.assertNotIn(secret, output)
+                self.assertNotIn("Review", output)
+                self.assertEqual(path.read_text(), existing)
+
+    def test_the_repair_menu_clears_the_credential_with_the_destination(self):
+        # The refusal this save is offered over came out of the caller's shell, so
+        # the pair cannot be completed here and 'save anyway' cannot approve it.
+        # Clearing the destination at the repair menu has to clear the inherited
+        # path with it, the way the same word does at the question itself, or the
+        # save that means 'off' is refused by the value it is trying to drop.
+        secret = "SENTINELinheritedpath"
+        url = "wss://grafana.example.org/api/live/push/pennyroyal"
+        existing = (
+            f"{pc.PROFILE_KEY}=next\n"
+            f"TARGET_MODEL={pc.quote_value(str(self.next_model))}\n"
+            f"VENV_PATH={pc.quote_value(str(self.venv))}\n"
+            f"CACHE_BASE={pc.quote_value(str(self.cache))}\n"
+            f"NIXL_STORAGE_BASE={pc.quote_value(str(self.nixl))}\n"
+            f"{pc.GRAFANA_LIVE_URL_KEY}={url}\n"
+        )
+        advanced = [
+            "",  # PLE placement menu: Enter keeps ram
+            "/ple-unused",  # the snapshot path it asks for next
+            "",  # WSL2 host memory
+            "",  # image cache directory: blank leaves it off
+            "",  # image cache budget: blank keeps the runtime's own default
+            "",  # forward tools
+            "",  # MTP width policy: the qualified tiered
+            "",
+            "",
+            "",  # capacity, slots, KV cap: recipe defaults
+            "",  # Grafana Live destination: Enter keeps the saved URL
+            "",  # Grafana Live token file: blank, the shell has one
+            "",
+            "",  # TP ranks and build jobs: recipe defaults
+            "/opt/nixl",
+            str(self.venv / "bin" / "sglang"),
+            str(self.venv / "bin" / "python"),
+        ]
+        code, output, path = self.run_setup(
+            self.basics(str(self.next_model)) + ["y"] + advanced
+            # The menu names both halves; this row re-enters the destination, and
+            # the word on it clears the pair. Then the ordinary save gate.
+            + ["PENNY_GRAFANA_LIVE_URL", "none", "y"],
+            existing=existing,
+            environ={pc.GRAFANA_LIVE_TOKEN_FILE_KEY: secret},
+            config_path=self.base / "live-repair-cleared.env",
+        )
+        self.assertEqual(code, 0, output)
+        self.assertIn("Not saveable as-is", output)
+        self.assertNotIn("save despite these errors", output)
+        self.assertNotIn(secret, output)
+        saved = pc.read_env_file(path)
+        self.assertEqual(saved[pc.GRAFANA_LIVE_URL_KEY], "")
+        self.assertEqual(saved[pc.GRAFANA_LIVE_TOKEN_FILE_KEY], "")
+        self.assertNotIn(secret, path.read_text())
+
+    def test_an_untouched_live_pair_stays_unsaid_and_keeps_inheriting(self):
+        # Enter on an optional answer that was never saved is not a decision, so
+        # nothing is written and the exported pair keeps meaning what the
+        # documented precedence says it means. The container save still forwards
+        # what it saw, into the folder that has to start without this file.
+        url = "wss://grafana.example.org/api/live/push/pennyroyal"
+        token_file = "/run/secrets/grafana-live.token"
+        ambient = {
+            pc.GRAFANA_LIVE_URL_KEY: url,
+            pc.GRAFANA_LIVE_TOKEN_FILE_KEY: token_file,
+        }
+        code, output, path = self.run_labeled_setup({}, environ=ambient)
+        self.assertEqual(code, 0, output)
+        saved = pc.read_env_file(path)
+        for name in pc.GRAFANA_LIVE_KEYS:
+            self.assertNotIn(name, saved)
+        plan = pc.build_plan(
+            "native",
+            pc.load_config("native", path, ambient, self.repo),
+            ambient,
+            repo_root=self.repo,
+        )
+        self.assertEqual(plan.env[pc.GRAFANA_LIVE_URL_KEY], url)
+
+        for advanced in (None, self.container_advanced({})):
+            code, output, launch_dir, _ = self.run_container_setup(
+                environ=ambient, advanced=advanced
+            )
+            self.assertEqual(code, 0, output)
+            settings = pc.read_env_file(saved_settings(output))
+            for name in pc.GRAFANA_LIVE_KEYS:
+                self.assertNotIn(name, settings)
+            run_sh = (launch_dir / "run.sh").read_text()
+            self.assertIn(f"  -e {pc.GRAFANA_LIVE_URL_KEY}={url}", run_sh)
+            self.assertIn(f"  -e {pc.GRAFANA_LIVE_TOKEN_FILE_KEY}={token_file}", run_sh)
+            shutil.rmtree(launch_dir, ignore_errors=True)
 
     def run_pair_setup(
         self,
@@ -1564,6 +2009,7 @@ class SetupSessionTests(FixtureMixin):
             "",
             "",
             "",  # capacity, slots, KV cap: recipe defaults
+            "",  # Grafana Live: blank destination, no token file question
             "",
             "",  # TP ranks and build jobs: recipe defaults
             "/opt/nixl",
@@ -1571,8 +2017,7 @@ class SetupSessionTests(FixtureMixin):
             str(self.venv / "bin" / "python"),
         ]
         code, output, path = self.run_setup(
-            [""]
-            + self.basics(str(self.next_model))
+            self.basics(str(self.next_model))
             + ["y"]
             + advanced
             + ["y"],  # the advanced gate, then the save confirmation
@@ -1788,9 +2233,7 @@ class SetupSessionTests(FixtureMixin):
         ):
             with self.subTest(inherited=inherited):
                 code, output, _ = self.run_setup(
-                    ["next"]
-                    + self.basics(str(self.next_model))
-                    + ["n", key, answer, "y"],
+                    self.basics(str(self.next_model)) + ["n", key, answer, "y"],
                     environ=inherited,
                 )
                 self.assertEqual(code, 0, output)
@@ -1828,7 +2271,7 @@ class SetupSessionTests(FixtureMixin):
         self.assertTrue(plan.errors)
         self.assertIn("absolute directory", "\n".join(i.message for i in plan.errors))
         code, repaired, _, _ = self.run_container_setup(
-            existing=True, config_path=saved_settings(output)
+            config_path=saved_settings(output)
         )
         self.assertEqual(code, 0, repaired)
         repaired_config = pc.load_config(
@@ -1960,8 +2403,7 @@ class SetupSessionTests(FixtureMixin):
                         )
                     else:
                         code, output, _ = self.run_setup(
-                            ["next"]
-                            + self.basics(str(self.next_model))
+                            self.basics(str(self.next_model))
                             + ["n", key, replacement, "y"],
                             environ=ambient,
                         )
@@ -2106,7 +2548,7 @@ class SetupSessionTests(FixtureMixin):
         for fix, wanted in ((["1", "512"], "fixed"), (["c"], "cancelled")):
             with self.subTest(fix=fix):
                 code, output, path = self.run_setup(
-                    ["next"] + self.basics(str(self.next_model)) + ["n", *fix, "y"],
+                    self.basics(str(self.next_model)) + ["n", *fix, "y"],
                     existing=existing,
                     config_path=self.base / f"carried-{wanted}.env",
                 )
@@ -2134,7 +2576,7 @@ class SetupSessionTests(FixtureMixin):
         # re-asked without ever losing the blank default.
         for size in ("1", "2"):
             code, output, path = self.run_setup(
-                ["next"] + self.basics(str(self.next_model), hicache=size) + ["n", "y"]
+                self.basics(str(self.next_model), hicache=size) + ["n", "y"]
             )
             self.assertEqual(code, 0, output)
             saved = pc.read_env_file(path)
@@ -2148,8 +2590,7 @@ class SetupSessionTests(FixtureMixin):
             self.assertEqual(plan.env["PENNY_HICACHE_SIZE_GB"], size)
         fields = self.basics(str(self.next_model))
         code, output, path = self.run_setup(
-            ["next"]
-            + fields[:8]
+            fields[:8]
             + ["0", "-1", "1.5", "two", ""]  # junk is re-asked, Enter = blank
             + fields[9:]
             + ["n", "y"],
@@ -2186,7 +2627,7 @@ class SetupSessionTests(FixtureMixin):
             "PENNY_BUILD_JOBS=8\n"
         )
         code, output, path = self.run_setup(
-            [""] + self.basics("") + ["n", "y"], existing=existing
+            self.basics("") + ["n", "y"], existing=existing
         )
         self.assertEqual(code, 0, output)
         saved = pc.read_env_file(path)
@@ -2198,8 +2639,7 @@ class SetupSessionTests(FixtureMixin):
         # Thirteen answers cover the advanced keys (the menus, the capacity
         # knobs, the install paths); every one of them presses Enter.
         code, output, path = self.run_setup(
-            [""]
-            + self.basics("")
+            self.basics("")
             + [
                 "y",
                 "",  # PLE menu: ram
@@ -2215,6 +2655,7 @@ class SetupSessionTests(FixtureMixin):
                 "",
                 "",
                 "",  # capacity + TP + jobs
+                "",  # Grafana Live: blank destination, no token file question
                 "/opt/nixl",  # NIXL prefix
                 str(self.venv / "bin" / "sglang"),
                 str(self.venv / "bin" / "python"),
@@ -2268,7 +2709,6 @@ class SetupSessionTests(FixtureMixin):
         self.assertIn(b"NIXL=on", startup_before)
 
         code, output, _dir, _files = self.run_container_setup(
-            existing=True,
             answers={"NIXL": "2"},
             save="2",
             config_path=settings,
@@ -2303,7 +2743,6 @@ class SetupSessionTests(FixtureMixin):
 
         with self.assertRaises(ps.Cancelled):
             self.run_container_setup(
-                existing=True,
                 answers={"NIXL": "2"},
                 save="q",
                 config_path=settings,
@@ -2328,7 +2767,6 @@ class SetupSessionTests(FixtureMixin):
         first_mode = (launch_dir / "run.sh").stat().st_mode & 0o777
 
         code, output, second_dir, second_files = self.run_container_setup(
-            existing=True,
             answers={"NIXL": "2"},
             save="",
             config_path=first_settings,
@@ -2394,7 +2832,6 @@ class SetupSessionTests(FixtureMixin):
         self,
         answers: dict[str, str] | None = None,
         drop: tuple[str, ...] = (),
-        existing: bool = False,
         save: str = "",
         before_save: tuple[str, ...] = (),
         environ: dict[str, str] | None = None,
@@ -2421,15 +2858,10 @@ class SetupSessionTests(FixtureMixin):
             "HOST_NIXL_STORAGE_BASE": str(self.base / "nixl"),
         }
         given.update(answers or {})
-        names = [
-            name
-            for name in ps.ordered_names("container")
-            if name != "DRAFT_MODEL" and name not in drop
-        ]
-        # Enter everywhere the defaults are right: profile (kept on a rerun),
-        # the advanced gate, and the save confirmation.
-        lines = ["" if existing else "1"]
-        lines += [given.get(name, "") if name in given else "" for name in names]
+        names = [name for name in ps.ordered_names("container") if name not in drop]
+        # Enter everywhere the defaults are right: the advanced gate and the
+        # save confirmation (the profile is not a question any more).
+        lines = [given.get(name, "") if name in given else "" for name in names]
         # The advanced gate (opened when the caller names answers for it), any
         # answer needed by the validation menu (a saved proposal that is not
         # ready), then the single save gate that also covers the generated files.
@@ -2465,169 +2897,41 @@ class SetupSessionTests(FixtureMixin):
     def test_mixup_checkpoint_blocks_save_as_clear_error(self):
         # A dense checkpoint on the next profile is the parent's mixup case.
         code, output, path = self.run_setup(
-            ["next"] + self.basics(str(self.dense_model)) + ["n", ""]
+            self.basics(str(self.dense_model)) + ["n", ""]
         )  # Enter keeps the cancel row
         self.assertEqual(code, 3, output)
         self.assertIn("clear mixup", output)
         self.assertFalse(path.exists())
 
-    def run_draft_profile_setup(
-        self, answers: list[str], **kwargs
-    ) -> tuple[int, str, Path]:
-        """run_setup, but an EOF names the skipped question instead of masking it.
-
-        A profile whose draft question is skipped consumes one answer too many
-        further down the script, and the session then dies at EOF; that is the
-        defect, so say so rather than reporting an unexplained Cancelled.
-        """
-        try:
-            return self.run_setup(answers, **kwargs)
-        except ps.Cancelled as exc:
-            return self.fail(
-                "the wizard stopped before finishing (a question this profile "
-                f"needs was skipped, or the answers fell out of step): {exc}"
-            )
-
-    def test_next_dflash2_asks_for_the_draft_its_recipe_requires(self):
-        # The wizard, not just the plan builder: skipping DRAFT_MODEL left a
-        # fresh next-dflash2 setup writing a file that only failed the
-        # required-draft check at launch time.
-        code, output, path = self.run_draft_profile_setup(
-            ["next-dflash2"]
-            + self.basics(str(self.next_model), draft=str(self.next_draft))
-            + ["n", "y"]
+    def test_a_stale_draft_line_is_carried_without_a_question(self):
+        # A 3.2 file can still name a draft the Next recipe never passes: the
+        # wizard asks nothing about it and re-saves the line verbatim, so
+        # retiring the draft profiles deletes nothing the operator wrote.
+        existing = (
+            f"{pc.PROFILE_KEY}=next\n"
+            f"TARGET_MODEL={pc.quote_value(str(self.next_model))}\n"
+            f"DRAFT_MODEL={pc.quote_value(str(self.draft_model))}\n"
+            f"CACHE_BASE={pc.quote_value(str(self.cache))}\n"
+            f"NIXL_STORAGE_BASE={pc.quote_value(str(self.nixl))}\n"
+        )
+        code, output, path = self.run_setup(
+            self.basics("") + ["n", "y"], existing=existing
         )
         self.assertEqual(code, 0, output)
-        self.assertIn(pc.KEY_SPECS["DRAFT_MODEL"].prompt, output)
+        self.assertNotIn("DRAFT_MODEL", output.split("Review")[0])
         saved = pc.read_env_file(path)
-        self.assertEqual(saved[pc.PROFILE_KEY], "next-dflash2")
-        self.assertEqual(saved["DRAFT_MODEL"], str(self.next_draft))
+        self.assertEqual(saved["DRAFT_MODEL"], str(self.draft_model))
+        self.assertEqual(saved[pc.PROFILE_KEY], "next")
         plan = pc.build_plan(
-            "native", pc.load_config("native", path, {}, self.repo), {}
+            "native",
+            pc.load_config("native", path, {}, self.repo),
+            {},
+            repo_root=self.repo,
         )
         self.assertEqual(plan.errors, [])
-
-    def test_next_dflash2_reasks_a_blank_draft(self):
-        # The draft is required for this profile: an empty answer is refused and
-        # asked again, so the wizard cannot write a file that its own recipe
-        # rejects at launch.
-        answers = self.basics(str(self.next_model), draft="")
-        # basics() puts the draft answer after the target; the re-ask answer goes
-        # right behind the refused blank.
-        answers.insert(4, str(self.next_draft))
-        code, output, path = self.run_draft_profile_setup(
-            ["next-dflash2"] + answers + ["n", "y"]
+        self.assertIn(
+            "draft: the NEXTN draft inside the target", "\n".join(plan.summary)
         )
-        self.assertEqual(code, 0, output)
-        self.assertEqual(output.count(pc.KEY_SPECS["DRAFT_MODEL"].prompt), 2)
-        self.assertEqual(pc.read_env_file(path)["DRAFT_MODEL"], str(self.next_draft))
-
-    def test_switching_from_27b_reasks_the_draft_and_a_new_path_replaces_it(self):
-        # Carrying the saved 27B draft into a Flash-Next draft silently drafts
-        # the wrong model: switching profiles has to surface the question.
-        existing = (
-            f"{pc.PROFILE_KEY}=27b\n"
-            f"TARGET_MODEL={pc.quote_value(str(self.dense_model))}\n"
-            f"DRAFT_MODEL={pc.quote_value(str(self.draft_model))}\n"
-            f"CACHE_BASE={pc.quote_value(str(self.cache))}\n"
-            f"NIXL_STORAGE_BASE={pc.quote_value(str(self.nixl))}\n"
-        )
-        code, output, path = self.run_setup(
-            ["next-dflash2"]
-            + self.basics(str(self.next_model), draft=str(self.next_draft))
-            + ["n", "y"],
-            existing=existing,
-        )
-        self.assertEqual(code, 0, output)
-        self.assertIn(pc.KEY_SPECS["DRAFT_MODEL"].prompt, output)
-        saved = pc.read_env_file(path)
-        self.assertEqual(saved[pc.PROFILE_KEY], "next-dflash2")
-        self.assertEqual(saved["TARGET_MODEL"], str(self.next_model))
-        self.assertEqual(saved["DRAFT_MODEL"], str(self.next_draft))
-
-    def test_nextn_profiles_still_neither_ask_nor_drop_the_draft(self):
-        # Preservation: NEXTN drafts with the target's own MTP layer, so the
-        # question stays hidden, and a draft left in the file by an earlier
-        # 27b choice is carried through untouched rather than deleted.
-        existing = (
-            f"{pc.PROFILE_KEY}=27b\n"
-            f"TARGET_MODEL={pc.quote_value(str(self.dense_model))}\n"
-            f"DRAFT_MODEL={pc.quote_value(str(self.draft_model))}\n"
-            f"CACHE_BASE={pc.quote_value(str(self.cache))}\n"
-            f"NIXL_STORAGE_BASE={pc.quote_value(str(self.nixl))}\n"
-        )
-        code, output, path = self.run_setup(
-            ["next-plain"] + self.basics(str(self.next_model)) + ["n", "y"],
-            existing=existing,
-        )
-        self.assertEqual(code, 0, output)
-        self.assertNotIn(pc.KEY_SPECS["DRAFT_MODEL"].prompt, output)
-        self.assertEqual(pc.read_env_file(path)["DRAFT_MODEL"], str(self.draft_model))
-
-    def test_27b_never_offers_a_knob_its_recipe_pins(self):
-        # The wizard asks about what the selected profile can actually honour:
-        # 27b fixes capacity, TP and PLE placement in its own recipe, so those
-        # questions would promise tuning that never reaches the server. Its KV
-        # pool is left to the engine unless the operator caps it, so the
-        # optional token cap is still asked about and may stay blank.
-        code, output, path = self.run_setup(
-            ["3"]
-            + self.basics(str(self.dense_model), draft=str(self.draft_model))
-            + [
-                "y",  # yes to the advanced section
-                str(self.base / "ple-unused"),  # junk: the host-memory menu rejects it
-                "false",  # WSL2 host-memory workaround
-                "",  # image cache directory: blank leaves it off
-                "",  # image cache budget: blank keeps the runtime's own default
-                "true",  # unknown tools
-                "",  # max total tokens: blank = sized by the engine
-                "",  # build jobs
-                "/opt/nixl",  # NIXL prefix
-                str(self.venv / "bin" / "sglang"),
-                str(self.venv / "bin" / "python"),
-                "y",
-            ]
-        )
-        self.assertEqual(code, 0, output)
-        asked = output.split("Review")[0]
-        for absent in (
-            "Max running requests",
-            "Max mamba cache size",
-            "Tensor-parallel ranks",
-            "PLE placement (ram or nvme)",
-            "where the PLE embedding table lives",
-        ):
-            self.assertNotIn(absent, asked)
-        self.assertIn("Max total tokens", asked)
-        # A compatible saved value is still preserved, not dropped, and a knob
-        # this profile has never appears in the file.
-        saved = pc.read_env_file(path)
-        self.assertEqual(saved["PENNYROYAL_PROFILE"], "27b")
-        self.assertNotIn("PENNY_PLE_BACKEND", saved)
-        self.assertNotIn("MAX_RUNNING_REQUESTS", saved)
-        self.assertNotIn("TP_SIZE", saved)
-
-    def test_incompatible_saved_27b_value_blocks_the_save_with_a_reason(self):
-        # Hide the knob, but never quietly accept a value the recipe ignores:
-        # an edited-in MAX_RUNNING_REQUESTS on 27b is named, and the file keeps
-        # the shape it had until the operator fixes it or cancels.
-        existing = (
-            f"{pc.PROFILE_KEY}=27b\n"
-            f"TARGET_MODEL={pc.quote_value(str(self.dense_model))}\n"
-            f"DRAFT_MODEL={pc.quote_value(str(self.draft_model))}\n"
-            f"CACHE_BASE={pc.quote_value(str(self.cache))}\n"
-            f"NIXL_STORAGE_BASE={pc.quote_value(str(self.nixl))}\n"
-            "MAX_RUNNING_REQUESTS=8\n"
-        )
-        code, output, path = self.run_setup(
-            [""] + self.basics("", draft=str(self.draft_model)) + ["n", ""],
-            existing=existing,
-        )
-        self.assertEqual(code, 3, output)
-        self.assertIn("MAX_RUNNING_REQUESTS=8", output)
-        self.assertIn("is not a setting of the 27b profile", output)
-        self.assertIn("[1] re-enter MAX_RUNNING_REQUESTS", output)
-        self.assertEqual(path.read_text(), existing)
 
     def test_inherited_passthrough_settings_reach_the_generated_files(self):
         # The review's first defect: the operator never answered these two, the
@@ -2716,7 +3020,6 @@ class SetupSessionTests(FixtureMixin):
 
         with mock.patch.object(os, "fsync", no_space_on_the_last_write):
             code, output, _dir, _files = self.run_container_setup(
-                existing=True,
                 answers={"NIXL": "2"},
                 save="",
                 config_path=settings,
@@ -2756,7 +3059,6 @@ class SetupSessionTests(FixtureMixin):
             target.write_text(source.read_text())
         try:
             code, output, _dir, _files = self.run_container_setup(
-                existing=True,
                 before_save=("1",),
                 save="",  # save despite the errors
                 config_path=settings,

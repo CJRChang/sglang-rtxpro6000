@@ -167,7 +167,6 @@ _BASIC_ORDER = (
     "PENNYROYAL_IMAGE",
     "HOST_MODELS_ROOT",
     "TARGET_MODEL",
-    "DRAFT_MODEL",
     "NIXL",
     "HOST_CACHE_BASE",
     "HOST_NIXL_STORAGE_BASE",
@@ -193,24 +192,31 @@ _ADVANCED_ORDER = (
     "MAX_RUNNING_REQUESTS",
     "MAX_MAMBA_CACHE_SIZE",
     "MAX_TOTAL_TOKENS",
+    pc.GRAFANA_LIVE_URL_KEY,
+    pc.GRAFANA_LIVE_TOKEN_FILE_KEY,
     "TP_SIZE",
     "PENNY_BUILD_JOBS",
     "NIXL_PREFIX",
 )
-# Private kernel-path escape hatches: still validated, adopted, forwarded and
-# re-saved verbatim (see the saved-key preservation pass below), but never
-# asked about -- eligible Flash-Next SM120 launches choose the accepted paths
-# automatically, so a normal setup has no kernel questions to answer.
-_PRIVATE_KEYS = frozenset({"SGLANG_SM120_ONLINE_MXFP8"})
+# Keys the wizard never asks about: still validated, adopted, forwarded and
+# re-saved verbatim (see the saved-key preservation pass below). Eligible
+# Flash-Next SM120 launches choose the accepted kernel paths on their own, and
+# the NEXTN draft lives inside the target checkpoint, so a 3.2 file's
+# DRAFT_MODEL line is carried rather than asked about.
+_PRIVATE_KEYS = frozenset({"SGLANG_SM120_ONLINE_MXFP8", "DRAFT_MODEL"})
 # Default-off settings whose blank answer is a real decision. Enter keeps what is
 # already saved (that is what an empty answer means everywhere in this wizard), so
 # `none` is the usable way back to off: it saves the explicit blank line that
 # suppresses an inherited value instead of leaving the key unsaid.
-_DEFAULT_OFF_KEYS = (pc.MM_CACHE_DIR_KEY, pc.MM_CACHE_SIZE_KEY)
+_DEFAULT_OFF_KEYS = (
+    pc.MM_CACHE_DIR_KEY,
+    pc.MM_CACHE_SIZE_KEY,
+    pc.GRAFANA_LIVE_URL_KEY,
+    pc.GRAFANA_LIVE_TOKEN_FILE_KEY,
+)
 _CLEAR_ANSWERS = frozenset({"none", "off", "clear"})
 _ALWAYS_REQUIRED = (
     "TARGET_MODEL",
-    "DRAFT_MODEL",
     "REPO_ROOT",
     "VENV_PATH",
     "CACHE_BASE",
@@ -235,7 +241,6 @@ _EXPLANATIONS = {
     "PYTHON": "the python interpreter that starts the server, only worth "
     "changing for an unusual layout",
     "TARGET_MODEL": "the folder of the downloaded model you want to serve",
-    "DRAFT_MODEL": "the smaller model the DFlash2 profiles draft tokens with",
     "LAUNCH_DIR": "the folder this setup writes your container files into: "
     "run.sh plus the config folder it mounts; save here, and "
     "afterwards ./run.sh runs those files with no Python, "
@@ -249,7 +254,7 @@ _EXPLANATIONS = {
     "stay as they are, and nothing on disk is deleted. A 0 budget below "
     "is an uncapped cache, not this switch",
     "TP_SIZE": "how many GPUs one model is split across; blank keeps the "
-    "profile's qualified TP1 (TP2 also needs both cards named in "
+    "recipe's qualified TP1 (TP2 also needs both cards named in "
     "the device question below, e.g. 0,1)",
     "CACHE_BASE": "the folder for compiled kernels and runtime files. That is "
     "not the RAM model cache and nothing here deletes it",
@@ -301,16 +306,16 @@ _EXPLANATIONS = {
     "SGLANG_FORWARD_UNKNOWN_TOOLS": "pass tool names this build does not know "
     "through to the model",
     pc.MTP_POLICY_KEY: "how wide the native-MTP draft blocks are at each "
-    "concurrency. tiered is what the recipes are "
-    "qualified with (block 8 at one running request, "
-    "block 4 at two or more); adaptive restores the "
-    "v3.0.2 policy, which may move between the two at "
-    "one request; fixed-w4 keeps block 4 everywhere. "
-    "The choice also sets the launch width and its "
-    "graphs. Saved values win over the environment like "
-    "any other setting, so a shell value decides only "
-    "while nothing is saved here; the DFlash2 profiles "
-    "route their own widths and do not have the knob",
+    "concurrency: tiered (block 8 at one request, 4 "
+    "at two or more), adaptive (the v3.0.2 policy, "
+    "which may move between the two at one request) "
+    "or fixed-w4 (block 4 everywhere), each with the "
+    "launch width that carries it. Enter saves "
+    "nothing and leaves the choice to the recipe, "
+    "which today means fixed-w4 on the single-GPU "
+    "FR-Spec launch and tiered at two or more ranks; an "
+    "image predating that keeps its tiered. A saved "
+    "value outranks the shell like any other setting",
     "MAX_RUNNING_REQUESTS": "how many requests are admitted at once; leaving "
     "it blank uses the recipe default",
     "MAX_MAMBA_CACHE_SIZE": "how many recurrent-state slots are kept; blank "
@@ -321,15 +326,20 @@ _EXPLANATIONS = {
     "uses the recipe default",
     "NIXL_PREFIX": "where NIXL is installed when that is outside the normal "
     "linker path",
+    pc.GRAFANA_LIVE_URL_KEY: "where the server pushes its short-term Grafana "
+    "Live frames; blank (the default) publishes nothing, and a destination "
+    "with no where to put the credential is refused before the launch rather "
+    "than at the first push. The path may carry a proxy prefix, and the "
+    "credential itself never belongs in this answer (or in any other "
+    "Pennyroyal file, or on a command line)",
+    pc.GRAFANA_LIVE_TOKEN_FILE_KEY: "the file the runtime reads the "
+    "Grafana-issued bearer token from -- the path, not the token, and the "
+    "runtime reads it while this setup only carries the name. Inside a "
+    "container it is the container's own path, which is where the operator's "
+    "read-only secret mount puts it",
     "USER_ID": "the numeric user that owns the writable folders inside the "
     "container",
     "GROUP_ID": "the numeric group that owns those folders",
-    "PENNYROYAL_PROFILE": "which model recipe the saved file runs; the "
-    "maintained profiles are the native-MTP Flash-Next ones (FR-Spec on the "
-    "default recipe, or without it) and new setups start there; 27b and the "
-    "DFlash2 Flash-Next profile are deprecated as of 3.2 — still selectable, "
-    "still keeping their own draft and routing settings, but no longer taking "
-    "new tuning and their serving is not re-qualified",
 }
 
 # Installer plumbing that only matters when the shipped layout is not the one
@@ -338,7 +348,8 @@ _EXPLANATIONS = {
 _ADVANCED_NOTE = (
     "the paths of the sglang and python programs, the "
     "container image, the runtime user and group, the NIXL "
-    "install prefix, and the first-start compile jobs"
+    "install prefix, and the first-start compile jobs, plus "
+    "the optional Grafana Live push"
 )
 
 
@@ -423,6 +434,16 @@ def _ask_default_off(
         extra=f"variable {spec.name}; blank leaves it off, 'none' clears it even "
         "when the shell carries a value, and Enter keeps one",
     )
+    if default and spec.name in pc.GRAFANA_LIVE_KEYS:
+        # A value this session can offer back is a value it would save again. For
+        # the Grafana Live pair the one inherited from the shell may be one the
+        # plan has just refused -- and the likely reason is that it holds the
+        # secret, so it is not printed as a default either; Enter then keeps the
+        # key as unsaid as it was.
+        try:
+            pc.validate_value(spec, default, "the value offered back")
+        except pc.ConfigError:
+            default = ""
     label = spec.prompt or f"{spec.name} ({spec.description})"
     while True:
         # Read verbatim: ' /dev/shm/mm-cache ' is a different directory than the one
@@ -433,9 +454,15 @@ def _ask_default_off(
             cleared.add(spec.name)
             return ""
         if answer != answer.strip():
-            prompt.say(
-                f"  {spec.name} {pc.SPACE_RULE}, got {pc.quote_command_arg(answer)}"
+            # No value in this refusal either: for the Grafana Live pair the
+            # padded answer may be the token, and a typed mistake is not echoed
+            # into the terminal any more than into a file.
+            shown = (
+                ""
+                if spec.name in pc.GRAFANA_LIVE_KEYS
+                else f", got {pc.quote_command_arg(answer)}"
             )
+            prompt.say(f"  {spec.name} {pc.SPACE_RULE}{shown}")
             default = ""
             continue
         try:
@@ -443,6 +470,20 @@ def _ask_default_off(
         except pc.ConfigError as exc:
             prompt.say(f"  {exc}")
             default = ""
+
+
+def clear_grafana_live(answers: dict[str, str], cleared: set[str]) -> None:
+    """One clear of the Grafana Live destination is a clear of the whole pair.
+
+    A credential with nowhere to push it is a half-set pair that is refused again,
+    so the explicit blank has to cover both halves: that is what the next setup
+    reads as off and what a shell still exporting the path cannot undo. Used for
+    the advanced section and for the repair menu alike, so the two paths cannot
+    come to mean different things from the one word.
+    """
+    if pc.GRAFANA_LIVE_URL_KEY in cleared:
+        answers[pc.GRAFANA_LIVE_TOKEN_FILE_KEY] = ""
+        cleared.add(pc.GRAFANA_LIVE_TOKEN_FILE_KEY)
 
 
 def _ask_fixed(prompt: Prompt, spec: pc.KeySpec, default: str) -> str:
@@ -480,6 +521,7 @@ def _ask_fixed(prompt: Prompt, spec: pc.KeySpec, default: str) -> str:
         )
     else:
         rows = [(c, c) for c in spec.choices]
+    unsettable = spec.kind == "choice" and not spec.default
     while True:
         answer = prompt.choose(
             spec.prompt or spec.name, rows, default=default, accept=accept
@@ -487,6 +529,14 @@ def _ask_fixed(prompt: Prompt, spec: pc.KeySpec, default: str) -> str:
         if answer == _MANUAL:
             return _ask_cuda_id(prompt, spec, default)
         if not answer and default == "":
+            if unsettable:
+                # A closed set with no default of this utility's own: Enter is the
+                # no-choice answer, and saves nothing (a blank already in the file
+                # stays a blank, which suppresses the shell; an unmentioned key
+                # stays unmentioned, which does not). Freezing one of the listed
+                # values here would be the configurator making this operator's
+                # choice for them.
+                return ""
             # Nothing valid can be kept by Enter (the saved value was junk);
             # an explicit pick is required before anything is saved.
             prompt.say("  Pick one of the listed numbers for this setting.")
@@ -578,6 +628,16 @@ def run_session(
     if config_path.is_file():
         try:
             saved = pc.read_env_file(config_path)
+            # The two Grafana Live names are checked here, at the read, and not
+            # with the rest of the proposal: an unanswered question copies its
+            # saved value straight into the review listing, and the value an
+            # operator edited in by hand is likely to be the secret where the path
+            # belongs. Refused by name, without the value, before a default or a
+            # review line can repeat it, and with nothing written.
+            live_specs = pc.specs_for(mode)
+            for key, value in saved.items():
+                if key in pc.GRAFANA_LIVE_KEYS and value:
+                    pc.validate_value(live_specs[key], value, "the saved file")
         except pc.ConfigError as exc:
             prompt.say(f"Cannot read {config_path}: {exc}")
             return 2
@@ -604,36 +664,24 @@ def run_session(
     )
 
     specs = pc.specs_for(mode)
-    # A saved profile is normalized through the shared validator BEFORE it
-    # becomes the menu default or a target lookup key: an older
-    # 'container:next' file must preselect 'next', and a corrupt value must not
-    # become a default that Enter would silently return (or crash the later
-    # CONTAINER_DEFAULT_TARGET lookup). Enter on a fresh file keeps the current
-    # default profile (native-MTP Flash-Next with FR-Spec).
-    menu_default = pc.default_profile(mode)
-    if existing_profile:
+    # One model recipe, so there is no menu to pick from -- but the profile this
+    # save writes is resolved with the loader's own precedence: a nonempty saved
+    # line, else an exported PENNYROYAL_PROFILE, else next. A retired or corrupt
+    # request from either source stops the session with the correction instead of
+    # being switched to next behind the operator's back, and nothing is written
+    # on the way out. (configure-penny has no --profile: a wizard run starts from
+    # what the file and the environment already say.)
+    requested_profile = existing_profile or environ.get(pc.PROFILE_KEY, "").strip()
+    if requested_profile:
+        source = "saved file" if existing_profile else f"{pc.PROFILE_KEY} environment"
         try:
-            menu_default = pc.validate_profile(existing_profile, mode)
+            profile = pc.validate_profile(requested_profile, mode)
         except pc.ConfigError as exc:
-            prompt.say(f"  Saved profile is unusable: {exc}")
-            menu_default = ""
-    # The numbered profile menu is printed before the question is asked.
-    while True:
-        # Enter is allowed only once a valid row is the stated default; an
-        # unusable saved profile forces an explicit valid choice (choose()
-        # has no empty-default problem because the loop always re-asks).
-        _explain(prompt, pc.PROFILE_KEY, extra=f"variable {pc.PROFILE_KEY}")
-        candidate = prompt.choose(
-            "Model profile",
-            [(name, f"{name} — {pc.PROFILE_LABEL[name]}") for name in pc.PROFILES],
-            default=menu_default or pc.PROFILES[0],
-        )
-        try:
-            profile = pc.validate_profile(candidate, mode)
-            break
-        except pc.ConfigError as exc:
-            prompt.say(f"  {exc}")
-            menu_default = ""  # an empty Enter must ask again, never crash
+            prompt.say(f"Profile from the {source} is unusable: {exc}")
+            return 2
+    else:
+        profile = pc.PROFILE
+    prompt.say(f"Model profile: {profile} — {pc.PROFILE_LABEL}")
 
     gpus, gpu_note = pc.discover_gpus()
     answers: dict[str, str] = {}
@@ -670,18 +718,11 @@ def run_session(
             _prompt_gpu(prompt, answers, name, spec, default, gpus, gpu_note)
             continue
         if name == "TARGET_MODEL" and not default:
-            default = (
-                pc.CONTAINER_DEFAULT_TARGET[profile] if mode == "container" else ""
-            )
+            default = pc.CONTAINER_DEFAULT_TARGET if mode == "container" else ""
         if name == "REPO_ROOT" and not default:
             default = str(repo_root)
         if name == "VENV_PATH" and not default:
             default = str(repo_root / ".venv")
-        if name == "DRAFT_MODEL" and profile not in pc.DRAFT_PROFILES:
-            # Only the DFlash2 profiles draft with a second checkpoint; a NEXTN
-            # launch keeps its saved value (if any) instead of being asked about
-            # a model its recipe never passes.
-            continue
         if name == "NIXL_STORAGE_BASE" and not default and mode == "native":
             default = str(home / pc.DEFAULT_NATIVE_NIXL_BASE.removeprefix("~/"))
         if name == "LAUNCH_DIR" and not default:
@@ -694,8 +735,8 @@ def run_session(
         extra = ""
         if name == "PENNY_HICACHE_SIZE_GB":
             extra = (
-                f"blank keeps this profile's qualified default "
-                f"{pc.PROFILE_HICACHE_SIZE_GB[profile]} GB; anything from "
+                "blank keeps the qualified default "
+                f"{pc.PROFILE_HICACHE_SIZE_GB} GB; anything from "
                 f"1 GB up is honored"
             )
         _explain(prompt, name, extra=f"variable {name}{'; ' + extra if extra else ''}")
@@ -704,12 +745,6 @@ def run_session(
         answers[name] = prompt.ask_validated(
             label, spec, default=default, allow_empty=allow_empty
         )
-    if profile not in pc.DRAFT_PROFILES and "DRAFT_MODEL" in saved:
-        # Preserved rather than asked, exactly as above. Switching from 27b to a
-        # NEXTN profile keeps the old path in the file harmlessly; switching to
-        # another draft profile went through the question above, so a stale 27B
-        # draft can never ride along unexamined.
-        answers["DRAFT_MODEL"] = saved["DRAFT_MODEL"]
 
     if prompt.confirm(
         "\nConfigure the advanced section (capacity, PLE placement, runtime "
@@ -725,13 +760,16 @@ def run_session(
         for name in ordered_names(mode, advanced=True):
             if name in answers:
                 continue
-            if pc.profile_unavailable(profile, name):
-                # The recipe for this profile has no such knob (27b capacity,
-                # TP, PLE placement); asking would offer tuning that cannot
-                # reach the server. A saved value still comes through below.
-                continue
             spec = specs[name]
             default = saved.get(name, "") or spec.default
+            live_url = answers.get(
+                pc.GRAFANA_LIVE_URL_KEY, saved.get(pc.GRAFANA_LIVE_URL_KEY, "")
+            )
+            if name == pc.GRAFANA_LIVE_TOKEN_FILE_KEY and not live_url:
+                # Nothing to push to, so no credential path to name: the pair is
+                # off, and a path a previous setup saved stays as saved (or goes
+                # blank with the destination below, when this session cleared it).
+                continue
             if spec.kind in ("bool", "choice", "mm-device"):
                 answers[name] = _ask_fixed(prompt, spec, default)
                 continue
@@ -779,6 +817,14 @@ def run_session(
                 cleared.add(name)
         elif value != value.strip():
             answers[name] = value
+
+    # Clearing the Grafana Live destination turns the pair off, and the credential
+    # goes with it: an explicit blank on both halves is what keeps a value the
+    # caller's shell still exports from creeping back into the launch, and it is
+    # what the next setup reads as 'off' rather than as an unfinished pair. Enter
+    # is not a clear: an unsaved blank answer stays unsaid, so an exported pair
+    # keeps inheriting, exactly as the documented precedence says.
+    clear_grafana_live(answers, cleared)
 
     changed = {
         name: value for name, value in answers.items() if saved.get(name, "") != value
@@ -927,6 +973,17 @@ def run_session(
                     + list(pc.MM_CACHE_KEYS)
                 )
             )
+        live_errors = [issue for issue in issues if issue.key in pc.GRAFANA_LIVE_KEYS]
+        if live_errors:
+            # Same for a half Grafana Live pair the caller's shell may have given
+            # this save without ever being asked about it: name both halves.
+            choices = list(
+                dict.fromkeys(
+                    choices
+                    + [issue.key for issue in live_errors]
+                    + list(pc.GRAFANA_LIVE_KEYS)
+                )
+            )
         options = [(key, f"re-enter {key}") for key in choices]
         # 'Save anyway' keeps its meaning for every other setting, but the image
         # cache pair is one decision: a settings file that cannot state it, and the
@@ -968,6 +1025,10 @@ def run_session(
                 default=current,
                 allow_empty=spec.kind == "positive-int",
             )
+        # A destination cleared at this menu clears the credential with it, the
+        # way clearing it at its own question does, or the inherited path this
+        # save was refused over is still in the answers one Enter later.
+        clear_grafana_live(answers, cleared)
 
     # Every save is a set of brand-new ordinary files. The existing settings
     # file is this session's input, never its target: nothing here overwrites,

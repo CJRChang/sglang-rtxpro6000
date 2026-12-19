@@ -56,11 +56,62 @@ def test_invalid_capacity_fails_before_loading(name, value):
     assert f"{name} must be a positive integer" in result.stderr
 
 
-@pytest.mark.parametrize(
-    "recipe", ["serve-flash-next.sh", "serve-flash-next-frspec.sh"]
-)
-def test_both_next_recipes_bind_capacity_to_arguments_and_namespace(recipe):
-    source = (CONFIGS / recipe).read_text()
+def run_frspec_capacity(tp: str, **updates):
+    """The shipped FR-Spec call order: the topology defaults, then the file.
+
+    The recipe and the mounted startup file both call the image helper before
+    this capacity file is sourced, so this is what a real launch resolves.
+    """
+    env = os.environ.copy()
+    for name in ("MAX_RUNNING_REQUESTS", "MAX_MAMBA_CACHE_SIZE", "MAX_TOTAL_TOKENS"):
+        env.pop(name, None)
+    env.update(updates)
+    return subprocess.run(
+        [
+            "bash",
+            "-c",
+            'set -euo pipefail; source "$1/qfn-execution.sh"; '
+            'pennyroyal_frspec_tp1_defaults "$2"; source "$1/request-capacity.sh"; '
+            'printf "%s %s\\n" "$MAX_RUNNING_REQUESTS" "$MAX_MAMBA_CACHE_SIZE"',
+            "bash",
+            str(CONFIGS),
+            tp,
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_the_single_device_frspec_qualifies_seven_requests_and_36_states():
+    # The pair this candidate was qualified on, resolved by the shared helper
+    # and seen through this file's own validation: it replaces only what
+    # nobody chose, and an exported or settings-block value still wins.
+    assert run_frspec_capacity("1").stdout.strip() == "7 36"
+    assert (
+        run_frspec_capacity(
+            "1", MAX_RUNNING_REQUESTS="", MAX_MAMBA_CACHE_SIZE=""
+        ).stdout.strip()
+        == "7 36"
+    )
+    assert (
+        run_frspec_capacity(
+            "1", MAX_RUNNING_REQUESTS="4", MAX_MAMBA_CACHE_SIZE="24"
+        ).stdout.strip()
+        == "4 24"
+    )
+
+
+@pytest.mark.parametrize("tp", ["2", "3", "8"])
+def test_the_frspec_defaults_leave_every_wider_topology_the_qualified_pair(tp):
+    # TP2 and wider have their own evidence at 4/24 and keep this file's own
+    # fallback: the helper names them nothing.
+    assert run_frspec_capacity(tp).stdout.strip() == "4 24"
+
+
+def test_the_next_recipe_binds_capacity_to_arguments_and_namespace():
+    source = (CONFIGS / "serve-flash-next-frspec.sh").read_text()
     assert 'source "$SCRIPT_DIR/request-capacity.sh"' in source
     assert '--max-running-requests "$MAX_RUNNING_REQUESTS"' in source
     assert '--max-mamba-cache-size "$MAX_MAMBA_CACHE_SIZE"' in source
@@ -69,20 +120,14 @@ def test_both_next_recipes_bind_capacity_to_arguments_and_namespace(recipe):
     assert "CONTEXT_LENGTH=524288" in source
 
 
-def test_27b_recipe_keeps_its_own_capacity():
-    source = (CONFIGS / "serve-qwen38-27b-dflash2.sh").read_text()
-    assert "request-capacity.sh" not in source
-    assert "--max-running-requests 4" in source
-
-
 def test_compose_leaves_capacity_to_the_selected_profile_recipe():
     container = REPO / "docker" / "pennyroyal"
     compose = yaml.safe_load((container / "compose.yaml").read_text())
     environment = compose["services"]["pennyroyal"]["environment"]
-    # No literal 4/24 in the Compose file: with the default profile now
-    # next-dflash2, a hardwired 4/24 would override that recipe's qualified
-    # 6/36. The ${VAR:-} form forwards a named value untouched and an unset one
-    # as blank, which the recipes' ${VAR:-default} reads as 'not chosen'.
+    # No literal 4/24 in the Compose file: on the single-GPU FR-Spec profile a
+    # hardwired 4/24 would override that recipe's qualified 7/36. The ${VAR:-}
+    # form forwards a named value untouched and an unset one as blank, which the
+    # recipes' ${VAR:-default} reads as 'not chosen'.
     assert environment["MAX_RUNNING_REQUESTS"] == "${MAX_RUNNING_REQUESTS:-}"
     assert environment["MAX_MAMBA_CACHE_SIZE"] == "${MAX_MAMBA_CACHE_SIZE:-}"
     assert environment["MAX_TOTAL_TOKENS"] == "${MAX_TOTAL_TOKENS:-}"
