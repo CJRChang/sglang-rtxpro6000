@@ -2052,29 +2052,32 @@ async fn reply(
 }
 
 #[tokio::test]
-async fn omitted_thinking_keeps_generation_and_usage_but_hides_the_trace() {
-    for stream in [false, true] {
-        let body = turn(&[
-            ("stream", json!(stream)),
-            (
-                "thinking",
-                json!({"type": "adaptive", "display": "omitted"}),
-            ),
-        ]);
-        let (generated, result, wire) = reply(
-            body,
-            &["<think>private trace", "</think>", "visible"],
-            json!({"type":"stop"}),
-        )
-        .await;
-        assert!(generated.require_reasoning);
-        assert_eq!(result["stop_reason"], "end_turn", "{wire}");
-        assert!(
-            !wire.contains("private trace") && !wire.contains("thinking_delta"),
-            "{wire}"
-        );
-        assert!(wire.contains("visible"), "{wire}");
-        assert!(wire.contains("output_tokens"), "{wire}");
+async fn private_thinking_stays_hidden_for_omitted_and_updates() {
+    for display in ["omitted", "updates"] {
+        for stream in [false, true] {
+            let body = turn(&[
+                ("stream", json!(stream)),
+                (
+                    "context_management",
+                    json!({"edits":[{"type":"clear_thinking_20251015"}]}),
+                ),
+                ("thinking", json!({"type": "adaptive", "display": display})),
+            ]);
+            let (generated, result, wire) = reply(
+                body,
+                &["<think>private trace", "</think>", "visible"],
+                json!({"type":"stop"}),
+            )
+            .await;
+            assert!(generated.require_reasoning);
+            assert_eq!(result["stop_reason"], "end_turn", "{wire}");
+            assert!(
+                !wire.contains("private trace") && !wire.contains("thinking_delta"),
+                "{wire}"
+            );
+            assert!(wire.contains("visible"), "{wire}");
+            assert!(wire.contains("output_tokens"), "{wire}");
+        }
     }
 }
 
