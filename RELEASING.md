@@ -30,7 +30,7 @@ profile's launch path.
 - [ ] Beta configurator updated for every accepted user-facing change, including defaults, supported combinations and generated startup settings. Record the checked revision on the release item.
 - [ ] Every new user setting appears where needed: native instructions, host container startup files, environment examples and configurator.
 - [ ] Configurator saves, reloads and passes settings to the launched process.
-- [ ] Defaults agree across native launchers, container startup files and generated configurations; 3.2 selects the native-MTP Flash-Next profile with FR-Spec by default, sizes the KV pool automatically, keeps the tiered width policy as the public default on the native-MTP recipes without a new public optimization toggle, and deprecates the 27B and DFlash2 profiles (their fixed-width routing and FlashInfer verification stay in the recipes, but they take no new tuning).
+- [ ] Defaults agree across native launchers, container startup files and generated configurations. In 3.3 single-GPU FR-Spec uses fixed W4, seven requests and 36 Mamba slots. Check explicit overrides, plain NEXTN and two-GPU defaults separately. Keep diagnostics off by default.
 - [ ] The narrowed GPU build is integrated: RTX PRO 6000 Blackwell inference at TP1/TP2, with Ampere/Ada retained for sidecar image processing. Record actual image identity and size; do not invent a size reduction.
 - [ ] Fresh-install and upgrade instructions fetch the correct files, including setup updates made after a runtime release.
 - [ ] Version references, image defaults and compatibility hashes are updated.

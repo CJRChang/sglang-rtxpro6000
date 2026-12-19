@@ -1,5 +1,18 @@
 # Penny Royal release history
 
+## 3.3 — Rust serving and 1.51 million GPU cache tokens on one card
+
+Flash-Next uses an embedded Rust server, a unified Rust cache tree and native
+Prometheus collection. The single-GPU FR-Spec recipe now defaults to fixed W4,
+seven active requests and 36 Mamba slots. Earlier vocabulary sharing and buffer
+reuse left room for 177,472 more GPU KV tokens than our 3.2.2 configuration.
+
+Penny retains packed expert scales and recovered the decode throughput measured
+before packing at one and six requests. FP8 remains the default for the KV cache.
+The experimental NVFP4 cache is a separate opt-in.
+
+[Release notes and credits](RELEASE_NOTES_3.3.md) · [December 18 results](RESULTS.md#penny-royal-33) · [Release record](release-3.3.json)
+
 ## 3.2.2 — faster single-GPU starts, one-process FR-Spec launch, kernel and upstream fixes
 
 On one GPU, FR-Spec reuses [packed expert scales and a bulk loading plan](CONFIGURATION.md#startup-caching)

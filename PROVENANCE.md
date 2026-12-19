@@ -1,4 +1,4 @@
-# SGLang RTX PRO 6000 source provenance
+# Penny Royal source provenance
 
 ## Source identity
 
@@ -6,7 +6,10 @@
 |---|---|
 | Upstream | `https://github.com/sgl-project/sglang.git` |
 | Public documentation and distribution branch | `pennyroyal-main-sm120-final`; continues above the runtime release tag |
-| Current release | [Penny Royal 3.2.2](https://github.com/jpezzulli/sglang-rtxpro6000/releases/tag/pennyroyal-v3.2.2) · [Release notes](RELEASE_NOTES_3.2.2.md) · [Integrated native and image build source](https://github.com/jpezzulli/sglang-rtxpro6000/commit/d8828e6a9a9ad78e21589b83fc2febf32da856cd) · [Release record](release-3.2.2.json) |
+| Current release | [Penny Royal 3.3.0](https://github.com/jpezzulli/pennyroyal/releases/tag/pennyroyal-v3.3.0) · [Notes and contributors](RELEASE_NOTES_3.3.md) · [Release record](release-3.3.json) |
+| 3.3 qualification | December 18, one RTX PRO 6000 with Flash-Next ModelOpt NVFP4 and FP8 KV. Full suite at `7e32f9f4b5f`, Rust metrics at `431d95e4669`, Chat token IDs at `d382c2f0ba6`, final focused native checks at `50338b41558`. [Results by revision](RESULTS.md#penny-royal-33) |
+| 3.3 hosted image | [GitHub Actions 50435190455](https://github.com/jpezzulli/pennyroyal/actions/runs/50435190455) built [`98e7cc5be58`](https://github.com/jpezzulli/pennyroyal/commit/98e7cc5be58fa7f7b1a19705049d55009d7fb35f). The December 19 GPU checks used OCI index `sha256:03ebc6719194a22a38d25fa670844d0ac92331a4735704a45e8e091308b9d628`. [Image identity and tests](release-3.3.json) |
+| 3.2.2 release | [Penny Royal 3.2.2](https://github.com/jpezzulli/sglang-rtxpro6000/releases/tag/pennyroyal-v3.2.2) · [Release notes](RELEASE_NOTES_3.2.2.md) · [Integrated native and image build source](https://github.com/jpezzulli/sglang-rtxpro6000/commit/d8828e6a9a9ad78e21589b83fc2febf32da856cd) · [Release record](release-3.2.2.json) |
 | 3.2.2 qualification | On December 11 we tested startup, cold prefill and retrieval, NIXL restore, dependent tools and vision at `0e1ce6eadcf24143a9274debb22ed9fe0f43759d` on one RTX PRO 6000. Two-GPU checks covered launcher configuration on CPU. [Native results](RESULTS.md#penny-royal-322) |
 | 3.2.2 hosted image | [GitHub Actions build 48886212958](https://github.com/jpezzulli/sglang-rtxpro6000/actions/runs/48886212958) from `d8828e6a9a9`. The one-GPU smoke test used OCI index `sha256:2854461ec0bcac5d319524d5222d2b552bc9cbfab7a2cacbf767fa780312ba0e`. [Verified digest promotion](https://github.com/jpezzulli/sglang-rtxpro6000/actions/runs/48907264404) · [Package checks and image identity](release-3.2.2.json) |
 | 3.2.1 qualification | Native suite at `5a1ce0d3004` with the model’s default FP8 scales. Matched packed-capacity switchback at `e62c1305904`. The TP1 packed-default build source is `b98b459f0a9ce3170a9b42714ffb8bf33e8d1673`. [Release record](release-3.2.1.json) · [Results](RESULTS.md#penny-royal-321) |
