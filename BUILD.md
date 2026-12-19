@@ -4,37 +4,29 @@ Build Penny Royal for Qwen3.8 Flash-Next ModelOpt NVFP4 and its native NEXTN
 head on RTX PRO 6000 Blackwell. Choose a [fresh install](#fresh-install) or
 [update an existing install](#update-an-existing-install).
 
-Install Penny Royal 3.2.2 from the `pennyroyal-v3.2.2` ref used below.
-[Release notes](RELEASE_NOTES_3.2.2.md) · [Release record](release-3.2.2.json)
+Install Penny Royal 3.3.0 from the `pennyroyal-v3.3.0` ref used below.
+[Release notes](RELEASE_NOTES_3.3.md) · [Release record](release-3.3.json)
 
-Users already building the 3.3 development source stay on their chosen ref and
-skip the release ref selection below. Export `SGLANG_BUILD_RUST_EXTS=_server`
-before the first editable `uv pip install` in either flow, so that install
-builds the Rust HTTP extension exactly once. Complete
-[Native extensions for the development checkout](#native-extensions-for-the-development-checkout)
-after the FlashInfer setup and before any restart.
+Penny Royal 3.3.0 uses four compiled modules. Set
+`SGLANG_BUILD_RUST_EXTS=_server` before the first editable install to
+build the Rust HTTP server. Two more scripts install the Rust cache tree
+and the pair of W4 sampling libraries. Both installation paths below include
+[checks for all four](#native-extensions-for-the-release).
 
-For a prebuilt environment, use the
-[Penny Royal container guide](docker/pennyroyal/README.md). Its GitHub
-Actions-built image includes the toolchain and NIXL POSIX plugin; models and
-writable caches remain in host directories. The rest of this page covers the
-native installation.
-
-The GPU build scope is RTX Blackwell for inference, with Ampere and Ada
-Lovelace retained for optional sidecar image preprocessing. CPU preprocessing
-is also available.
+The [prebuilt container](docker/pennyroyal/README.md) includes the compiled
+modules and the NIXL POSIX plugin. Models and writable caches stay on the host.
+The rest of this guide covers native installation.
 
 ## Prerequisites
 
-Use Linux with an RTX PRO 6000 Blackwell (SM120), a working NVIDIA driver,
-Git, `uv`, CUDA 13.3, GCC/G++ 15, Rust and Ninja. The FlashInfer packaging step
-below runs Ninja from the build environment, so the bootstrap line of the fresh
-sequence installs it. These instructions install SGLang,
-not the driver or operating-system toolchain. The
-[tested versions](#qualified-environment) are listed below.
+Use Linux with a working NVIDIA driver for RTX PRO 6000 Blackwell (SM120).
+Install Git, `uv`, CUDA 13.4, GCC/G++ 15, Make, Rust, Cargo, CMake, Meson and
+`pkg-config`. The fresh install below adds Ninja for FlashInfer. Keep the
+OpenSSL development headers installed. HiCache compiles a helper on first
+use and links it against `libcrypto`.
 
-The launch recipes require substantial host RAM and disk space; see
-[host memory and first start](RUN.md#host-memory-and-first-start).
+Check the [tested versions](#qualified-environment) and
+[host memory and disk requirements](RUN.md#host-memory-and-first-start).
 The [NIXL POSIX installation](#nixl-posix) below is optional. It serves the disk
 tier, which is on by default. With `NIXL=off` the GPU radix cache and the
 host-RAM HiCache tier need no NIXL packages.
@@ -45,7 +37,7 @@ Run this sequence in Bash. It creates a new checkout and Python environment,
 installs the build tools, then installs SGLang and its dependencies once:
 
 ```bash
-RELEASE_REF='pennyroyal-v3.2.2'
+RELEASE_REF='pennyroyal-v3.3.0'
 git clone https://github.com/jpezzulli/pennyroyal.git pennyroyal
 cd pennyroyal
 git fetch origin tag "$RELEASE_REF"
@@ -58,6 +50,7 @@ uv pip install pip "setuptools>=61.0" "setuptools-rust>=1.10" \
   "setuptools-scm>=8.0" wheel build ninja
 
 source scripts/pennyroyal/build-env.sh
+export SGLANG_BUILD_RUST_EXTS=_server   # the editable install builds the Rust HTTP module
 
 uv pip install --prerelease=allow --index-strategy unsafe-best-match \
   --extra-index-url https://docs.sglang.ai/whl/cu130/ \
@@ -68,21 +61,26 @@ uv pip install --prerelease=allow --index-strategy unsafe-best-match \
 # x86_64) in python/pyproject.toml, so there is no separate install step.
 
 .venv/bin/python scripts/pennyroyal/flashinfer/install.py
+
+# Build the Rust tree core and both W4 sampling modules.
+.venv/bin/python scripts/pennyroyal/rust_tree/install.py
+.venv/bin/python scripts/pennyroyal/w4_sampler/install.py
 ```
 
 The editable installation resolves FastSafetensors 0.5.0 on Linux x86_64. Keep the checkout in place while using this environment.
 
-The last command packages the accepted FlashInfer SM120 source into the
+The FlashInfer command packages the accepted FlashInfer SM120 source into the
 FlashInfer installation of that same environment and compiles the fused-MoE
 module from it; see
 [FlashInfer SM120 source integration](#flashinfer-sm120-source-integration).
-It compiles once per environment, needs the CUDA 13.3 compiler and Ninja, and
+It compiles once per environment, needs the CUDA 13.4 compiler and Ninja, and
 uses the shared job budget below. Users of the prebuilt image run nothing: the
 image contains the module its own build compiled from these sources.
 
-On a 3.3 checkout, also complete
-[Native extensions for the development checkout](#native-extensions-for-the-development-checkout)
-after this FlashInfer setup and before starting the server.
+The last two commands build the Rust tree core and the W4 sampler pair; see
+[Native extensions for the release](#native-extensions-for-the-release) for what
+they are and how to verify all four modules. A fresh install has run them once
+by now, so do not build them again.
 
 Next, complete [NIXL POSIX](#nixl-posix) if you use the disk tier and it is not
 already installed, [download your checkpoints](#reference-and-measured-checkpoints),
@@ -93,25 +91,40 @@ that; compiler paths can also be overridden.
 
 ## Update an existing install
 
-Use these instructions for 3.2.1, 3.2.0 or 3.1.7. For older releases,
+Use these instructions for 3.2.2, 3.2.1, 3.2.0 or 3.1.7. For older releases,
 [start with a fresh environment](#fresh-install).
 
-Stop the server using this checkout and save any local edits before switching. The commands assume the public remote is named `origin`. Run the common steps below, then follow the section for your installed release. On the 3.3 development source, also complete [Native extensions for the development checkout](#native-extensions-for-the-development-checkout) after the FlashInfer step.
+Stop the server using this checkout and save any local edits before switching. The commands assume the public remote is named `origin`. Run the common steps below, then follow the section for your installed release. Every path into 3.3.0 finishes the same way: once its FlashInfer step is done, complete [Native extensions for the release](#native-extensions-for-the-release) to build the Rust tree core and the W4 sampler pair the launch needs, then restart.
 
 ```bash
 cd /path/to/pennyroyal
-RELEASE_REF='pennyroyal-v3.2.2'
+RELEASE_REF='pennyroyal-v3.3.0'
 git fetch origin tag "$RELEASE_REF"
 git switch --detach "$RELEASE_REF"
 source .venv/bin/activate
 
 source scripts/pennyroyal/build-env.sh
+export SGLANG_BUILD_RUST_EXTS=_server   # the editable rebuild builds the Rust HTTP module
+```
+
+### From 3.2.2
+
+3.3.0 keeps the same FlashInfer `0.7.5.post1` pin and the same SM120 module a
+3.2.2 build already compiled, so no FlashInfer step is needed. What is new is
+the set of native modules a 3.2.2 build did not carry: rebuild the editable
+package so it picks up the Rust HTTP module (`SGLANG_BUILD_RUST_EXTS` was
+exported in the common steps above), then follow
+[Native extensions for the release](#native-extensions-for-the-release) for the
+tree core and the W4 sampler pair.
+
+```bash
+uv pip install --no-build-isolation --no-deps -e python
 ```
 
 ### From 3.2.1
 
 Both releases use FlashInfer `0.7.5.post1`. Reinstall its Python wheel to clear
-the previous release’s patches, then apply the 3.2.2 patches. A working 3.2.1
+the previous release’s patches, then apply these patches. A working 3.2.1
 installation can reuse its compiled SM120 module.
 
 ```bash
@@ -122,7 +135,8 @@ uv pip install --no-deps --reinstall-package flashinfer-python 'flashinfer-pytho
 ```
 
 If the compiled module is missing, run `.venv/bin/python scripts/pennyroyal/flashinfer/install.py`
-to rebuild it, then repeat `--check`. Continue with [Restart Penny](#restart-penny).
+to rebuild it, then repeat `--check`. Then follow
+[Native extensions for the release](#native-extensions-for-the-release).
 
 ### From 3.2.0 or 3.1.7
 
@@ -152,29 +166,35 @@ This upgrade retains the 3.1.7 PyTorch, SGLang kernel and NIXL packages. It alig
 
 Run `scripts/pennyroyal/flashinfer/install.py --check` with the environment’s Python after packaging to verify the installed family and local module.
 
-### Native extensions for the development checkout
+### Native extensions for the release
 
-The 3.3 development source carries two installers for the parts a plain
-editable build does not cover. Run them on a fresh install and on an update
-alike, after the FlashInfer setup and before any restart, on the checkout
-only. The editable install already built the Rust HTTP module when
-`SGLANG_BUILD_RUST_EXTS=_server` was exported before it, and these scripts
-build the Rust tree core and the packaged W4 sampler that the single-GPU
-FR-Spec launch defaults to. A tagged 3.2.2 build runs neither.
+3.3.0 runs on four compiled native modules. With `SGLANG_BUILD_RUST_EXTS=_server`
+exported the editable install builds one of them, the Rust HTTP module. The two
+installers below build the other three: the Rust tree core, which the Flash-Next
+NEXTN launch requires, and the packaged W4 sampler pair, which serves the default
+single-GPU packed fixed-W4 recipe. Run them once, after the FlashInfer step and
+before any restart, on the checkout only. The fresh sequence above already runs
+them as its last step; on an update into 3.3.0, run them here.
 
 ```bash
-# mem_cache.so, then compact_air.so and compact_chain.so.
+# The Rust tree core (mem_cache.so), then the W4 sampler pair
+# (compact_air.so and compact_chain.so).
 .venv/bin/python scripts/pennyroyal/rust_tree/install.py
 .venv/bin/python scripts/pennyroyal/w4_sampler/install.py
-
-# Both installers check the same way.
-.venv/bin/python scripts/pennyroyal/rust_tree/install.py --check
-.venv/bin/python scripts/pennyroyal/w4_sampler/install.py --check
 ```
 
-The 3.3 line keeps the pinned FlashInfer `0.7.5.post1` family above. Its
-native measurements were taken on CUDA 13.4 and no numerical parity with
-CUDA 13.3 is claimed.
+Verify all four modules. The installers check the three they build, and the Rust
+HTTP module is the editable install's own output:
+
+```bash
+.venv/bin/python scripts/pennyroyal/rust_tree/install.py --check
+.venv/bin/python scripts/pennyroyal/w4_sampler/install.py --check
+.venv/bin/python -c "import torch, sglang.srt.rust_extensions._server"
+```
+
+Release 3.3.0 keeps the pinned FlashInfer `0.7.5.post1` family and the same fork
+patches above. Its native measurements were taken on CUDA 13.4.92; no numerical
+parity with the CUDA 13.3 releases before it is claimed.
 
 Continue with [Restart Penny](#restart-penny).
 
@@ -289,7 +309,13 @@ PY
 nvcc --version
 gcc-15 --version
 .venv/bin/python scripts/pennyroyal/flashinfer/install.py --check
+.venv/bin/python scripts/pennyroyal/rust_tree/install.py --check
+.venv/bin/python scripts/pennyroyal/w4_sampler/install.py --check
+.venv/bin/python -c "import torch, sglang.srt.rust_extensions._server"
 ```
+
+The last three lines confirm all four native modules the Flash-Next launch uses;
+see [Native extensions for the release](#native-extensions-for-the-release).
 
 The FlashInfer `install.py --check` command above prints the accepted source commits, the installed SM120
 module path, size and SHA-256, and the state of the optional flashinfer-cubin
@@ -328,10 +354,10 @@ are recorded in [CHANGES.md](CHANGES.md).
 |---|---|
 | OS | Fedora 44, x86-64 |
 | GPU | RTX PRO 6000 Blackwell Workstation Edition, 96 GB, SM120 |
-| NVIDIA driver | `610.57.04` |
+| NVIDIA driver | `620.85.02` |
 | Python | `3.12.13` |
-| CUDA / NVCC | `13.3` / `13.3.73` |
-| GCC / Rust | `15.3.1` / `1.97.1` |
+| CUDA / NVCC | `13.4` / `13.4.92` |
+| GCC / Rust / Cargo | `15.3.1` / `1.100.0` / `1.100.0` |
 | PyTorch | `2.13.0+cu130` |
 | FlashInfer | `0.7.5.post1`, plus the accepted SM120 source below |
 | NIXL | `1.4.0` |
@@ -343,7 +369,10 @@ These are the versions used for the release. A fresh native install can
 resolve newer versions of unpinned packages. Use the release container for
 the packaged environment.
 
-The 3.2.1 pre-build inventory covered 232 native distributions on Python 3.12.13. Both images passed all 233 package checks, including the image-only `types-PyYAML` package. Each reported Penny Royal 3.2.1 from build revision `b98b459f0a9`. The 3.2.2 baseline is the same 232 native distributions plus that one image-only addition, re-derived from the qualified candidate environment on December 11, 2026 with no shared runtime pin moved. [3.2.1 release record](release-3.2.1.json) · [3.2.2 record](release-3.2.2.json)
+The December 18 [3.3 baseline](docker/pennyroyal/native-baseline.json)
+covers 232 native packages. The image excludes 14 development tools and adds
+`types-PyYAML`. All shared runtime pins match 3.2.2. The hosted image passed
+[all 233 package checks](release-3.3.json).
 
 <a id="operator-tuning"></a>
 
@@ -351,7 +380,14 @@ The 3.2.1 pre-build inventory covered 232 native distributions on Python 3.12.13
 
 The Flash-Next recipes enable four wider verification paths on one GPU. The two-GPU FR-Spec recipe enables them too. `QWEN_J_WIDE_FP8LIN`, `QWEN_EP_HC_WIDE`, `QWEN_I_WIDE_LMHEAD`, and `QWEN_A_MQA_DEC_GRP` control dense projections, HyperConnection mix, the output head, and grouped QSA index scoring respectively. Each accepts an explicit override.
 
-The December 3 run also set `SGLANG_TRITON_PDL=1` and `SGLANG_ADAPTIVE_TARGET_AUTOTUNE=1`. Both default off. For native execution export an override before launching. For a container, set it in the mounted startup file or explicitly pass it in the container environment. [Backend guide](BACKENDS.md) · [Measurement settings](RESULTS.md#penny-royal-32-december-3-2026)
+The qualified single-GPU FR-Spec launch selects `SGLANG_TRITON_PDL` and
+`SGLANG_ADAPTIVE_TARGET_AUTOTUNE` as part of the packed fixed-W4 recipe; both
+default off on every other launch. A native launch can export either to override
+that, and a container sets it in the mounted startup file or passes it in the
+container environment. [Backend guide](BACKENDS.md)
+
+The December 3 measurement run set both explicitly on one GPU.
+[Measurement settings](RESULTS.md#penny-royal-32-december-3-2026)
 
 <a id="dependency-baseline"></a>
 
@@ -490,7 +526,7 @@ trimmed to the last 40 lines of each, because FlashInfer merges the compiler log
 into stderr normally but leaves it on stdout, with only its own traceback on
 stderr, when `FLASHINFER_JIT_VERBOSE=1` is inherited; either way the fatal
 diagnostic survives underneath Ninja's `build stopped` summary. This is what lets
-`CC=/usr/bin/gcc CUDAHOSTCXX=/usr/bin/g++-15` mean what it says on a CUDA 13.3
+`CC=/usr/bin/gcc CUDAHOSTCXX=/usr/bin/g++-15` mean what it says on a CUDA 13.4
 host whose default GCC is too new for the toolkit.
 
 The third input is not one of the fixes. Stock
@@ -508,10 +544,9 @@ sanitizer development headers.
 
 The MoE changes are the accepted fused-routing prologue and the two folded
 finalize/expansion passes, with `FLASHINFER_MOE_FUSED_PROLOGUE=0` as their
-kill switch. The GDN change is opt-in: the FP16-accumulate MMA mode of the
-patched SM12x prefill kernels is enabled by the two Next launch recipes and the
-two Next startup scripts through `FLASHINFER_GDN_FP16_ACCUM_MMA=1`, which does
-not change FlashInfer's own default, the online-FP8 choice or the 27B profile.
+kill switch. The native and container launchers enable FP16 accumulation
+in the patched SM12x GDN prefill kernels with `FLASHINFER_GDN_FP16_ACCUM_MMA=1`.
+This leaves FlashInfer’s own default and the online FP8 selection unchanged.
 
 ### Reusing the compiled SM120 module
 

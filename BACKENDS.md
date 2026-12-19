@@ -1,26 +1,51 @@
 # Flash-Next backends on RTX PRO 6000
 
-Penny Royal 3.2 serves Qwen3.8 Flash-Next NVFP4 with its native NEXTN prediction head. The target and the prediction head use different expert weights and kernels. The table shows what each launch selects on SM120.
+Penny Royal 3.3 serves Qwen3.8 Flash-Next NVFP4 with its native NEXTN prediction head. Requests arrive over the embedded Rust HTTP frontend and the prefix cache runs on the Rust cache tree; the model work stays on the GPU kernels below. The target and the prediction head use different expert weights and kernels. The table shows what each launch selects on SM120.
 
 ## Qwen3.8 Flash-Next
 
 | Recipe | Target MoE | Native NEXTN MoE | Proposal vocabulary |
 |---|---|---|---|
 | `next`, one GPU (default) | FlashInfer SM12x NVFP4 with packed FP8 expert scales | FlashInfer CUTLASS, BF16 routed experts | 65,536 FR-Spec IDs |
-| `next-plain`, one GPU | FlashInfer CUTLASS | FlashInfer CUTLASS, BF16 routed experts | Full vocabulary |
 | `next`, two GPUs | FlashInfer SM12x NVFP4 with the model’s default scales and four wider verification paths | FlashInfer CUTLASS | 65,536 FR-Spec IDs |
-| `next-plain`, two GPUs | FlashInfer CUTLASS | FlashInfer CUTLASS | Full vocabulary |
 
 On one GPU, FR-Spec selects `flashinfer_sm12x_nvfp4_penny`. Its kernels
 reconstruct the original FP8 scale bytes as they use them. The loader frees
 its packing buffer before Penny sizes the GPU KV pool. For the model’s
 default scales, set `PENNY_MOE_RUNNER_BACKEND=flashinfer_sm12x_nvfp4`.
+The single-GPU FR-Spec launch defaults to the fixed W4 width, seven requests
+and 36 device Mamba slots. `PENNY_MTP_POLICY=tiered` or `adaptive`,
+`MAX_RUNNING_REQUESTS` and `MAX_MAMBA_CACHE_SIZE` stay explicit overrides.
 
-On two GPUs, FR-Spec uses the model’s default scales and a 0.94 static memory
+On two GPUs, FR-Spec keeps its earlier profile: the model’s default scales,
+the tiered width at four requests and 24 slots, and a 0.94 static memory
 fraction. You can also select CUTLASS. [Community members](COMMUNITY-RESULTS.md#flash-next-on-two-gpus)
-tested `3.2.0-tp2-test` and 3.2.1 on two GPUs. For 3.2.2 we checked the
-two-GPU launch settings on CPU and tested serving on one GPU.
-[Launch selection](configs/pennyroyal/qfn-execution.sh) · [Results](RESULTS.md#penny-royal-322) · [Discussion #215](https://github.com/jpezzulli/pennyroyal/discussions/215)
+tested `3.2.0-tp2-test` and 3.2.1 on two GPUs, and that remains the GPU
+evidence for this path. For 3.2.2 we checked the two-GPU launch settings on
+CPU and tested serving on one GPU; 3.3 repeats those CPU-side checks.
+[Launch selection](configs/pennyroyal/qfn-execution.sh) · [3.3 results](RESULTS.md#penny-royal-33) · [3.2.2 results](RESULTS.md#penny-royal-322) · [Discussion #215](https://github.com/jpezzulli/pennyroyal/discussions/215)
+
+## Serving path (Rust)
+
+The maintained Flash-Next NEXTN launches require the Rust HTTP frontend and
+the Rust cache tree. The old Python HTTP app and the C++ tree are not offered
+there. The frontend enforces the configured API key and can return opt-in
+prompt and response token IDs on a non-streaming chat call. Image placeholders
+are read as typed slots in the request layout, and quoted vision markers in
+message text stay plain text. Rendered token prefixes are reused across
+workers. Request counters, latency histograms and the Prometheus read run in
+the frontend outside the scheduler, and request latency is measured after the
+last frame is delivered. The compiled parts ship with the package and the
+image; a launch missing one stops at startup instead of compiling. Optional
+[Grafana Live](configs/pennyroyal/GRAFANA-LIVE.md) publishing is off by
+default. The GPU backends below are unchanged by this.
+
+On the Rust chat path, images must arrive as inline data URLs in user
+messages; video, audio, file and remote URL parts are rejected and nothing is
+fetched. Preprocessing runs inside the Rust worker, whose preprocessing cache
+is off by default. The Python media-device and preprocessing-cache settings
+are Python-side choices: they neither move native preprocessing to another
+GPU nor enable that cache.
 
 ## Attention and speculative verification
 
@@ -32,7 +57,7 @@ two-GPU launch settings on CPU and tested serving on one GPU.
 | QSA index selection | The measured checkpoint selects 512 compressed blocks using SGLang’s JIT top-k. Native draft decode reuses target-aligned indices. |
 | Gated DeltaNet (GDN) prefill and decode | FlashInfer handles both phases with BF16 recurrent state. The SM12x prefill kernel uses FP16 matrix operations with FP32 carry. |
 | GDN verification and recovery | With intermediate SSM storage disabled, FlashInfer WY computes verification outputs. A separate FlashInfer replay writes recurrent state for the accepted steps. Full/tree state-writing verification uses Triton on SM120. |
-| Vocabulary and sampling | FR-Spec selects rows of the output head, including their scales when using FP8. It maps draft IDs back to target IDs before verification. The target uses its full vocabulary. Native NEXTN accepts `min_p` sampling. |
+| Vocabulary and sampling | FR-Spec selects rows of the output head, including their scales when using FP8. It maps draft IDs back to target IDs before verification. The target uses its full vocabulary. Native NEXTN accepts `min_p` sampling. The qualified single-GPU launch filters and draws with the packaged W4 sampler pair that ships beside the serving package. |
 
 [QSA attention](python/sglang/srt/layers/attention/qwen_sparse_attn_backend.py) · [QSA index scoring](python/sglang/srt/layers/attention/qsa/qsa_indexer.py) · [GDN dispatch](python/sglang/srt/layers/attention/linear/kernels/gdn_flashinfer.py) · [Accepted-state recovery](python/sglang/srt/layers/attention/hybrid_linear_attn_backend.py)
 
@@ -67,26 +92,43 @@ rows can use the wider projection, output-head and Triton HC MIX2 kernels.
 The two-GPU MIX2 path also requires the standard two-rank layout and
 non-deterministic execution.
 
-The December 3 run enabled programmatic dependent launch
-(`SGLANG_TRITON_PDL=1`) and adaptive target autotuning
-(`SGLANG_ADAPTIVE_TARGET_AUTOTUNE=1`). Both default off.
+The qualified single-GPU launch (one GPU, packed scales, fixed W4) turns on
+programmatic dependent launch (`SGLANG_TRITON_PDL=1`) and adaptive target
+autotuning (`SGLANG_ADAPTIVE_TARGET_AUTOTUNE=1`), first tried as opt-ins in
+the December 3 run. It also enables cache reporting. You can override the
+two tuning settings explicitly. Strict thinking filters tool-call markers
+during reasoning on both GPU configurations, across all width policies.
 [Launch controls](BUILD.md#operator-tuning)
+
+The recipe keeps FP8 E4M3 KV. An experimental NVFP4 KV cache sits behind an
+explicit `--kv-cache-dtype nvfp4` with `SGLANG_QSA_NVFP4_KV=1`: SM120 only,
+the FlashInfer attention paths, a native draft that inherits the KV format,
+and the host tier in RAM only without the disk tier. It is off by default,
+the configurator does not offer it, and no measurement here covers it.
 
 ## Qualified configuration matrix
 
 These single-GPU FR-Spec runs used different settings.
-[December 11 results](RESULTS.md#penny-royal-322) · [December 3 results](RESULTS.md#penny-royal-32-december-3-2026)
+[December 18 results](RESULTS.md#penny-royal-33) · [December 11 results](RESULTS.md#penny-royal-322) · [December 3 results](RESULTS.md#penny-royal-32-december-3-2026)
 
-| Setting | Public default in 3.2.2 | December 11, 3.2.2 | December 3, 3.2.0 |
+| Setting | Public default in 3.3.0 | December 11, 3.2.2 | December 3, 3.2.0 |
 |---|---|---|---|
 | Expert scales | Packed | Packed | Model’s default scales |
-| Width policy | Tiered, eight at one request and four at two or more | Adaptive | Adaptive |
-| Request capacity / Mamba slots | 4 / 24 | 6 / 36 | 6 / 36 |
+| Width policy | Fixed W4 | Adaptive | Adaptive |
+| Request capacity / Mamba slots | 7 / 36 | 6 / 36 | 6 / 36 |
 | Reasoning effort | Medium | Xhigh | Xhigh |
 | Context per request | 524,288 tokens | 524,288 tokens | 524,288 tokens |
 | Shared GPU KV capacity | Sized at startup | 1,335,936 tokens | 1,134,720 tokens |
 | Host cache | 32 decimal GB | 37 decimal GB | 32 decimal GB |
 | PLE table placement | RAM | RAM | RAM |
+
+The December 18 source run used the release settings with xhigh reasoning and
+a 48 decimal GB host tier, and the December 19 container check used the public
+defaults of medium reasoning and the 32 GB host budget. Both disabled NIXL
+explicitly; the disk tier stays on by default. Both sized 1,513,408 GPU KV
+tokens.
+[Memory and persistence](MEMORY-AND-PERSISTENCE.md#what-fit-in-322) records
+both.
 
 Target and native draft KV use FP8 E4M3 with 64-token pages. QSA keeps one compressed BF16 index row per four tokens. HiCache transfers packed KV and saves Mamba checkpoints with their PLE state and the corresponding QSA keys. The optional NIXL POSIX FILE tier persists that state on disk. The PLE embedding table can separately move to NVMe. [Memory and persistence](MEMORY-AND-PERSISTENCE.md) · [NVMe PLE](NVME-PLE.md)
 

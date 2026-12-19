@@ -11,17 +11,14 @@ qualification or reverse John's decision to reuse the 27B checks for 3.0.
 
 ## Validation
 
-Validate the currently maintained profile(s); as of 3.2 that is Flash-Next
-native NEXTN MTP. Coverage is proportionate to the behaviour a change actually
-affects: a reclassification or label-only change to a deprecated profile (27B,
-both DFlash2 paths) does not trigger a full legacy requalification — carry its
-last dated qualification forward and re-run only if this release changes that
-profile's launch path.
+Penny Royal 3.3 ships one profile, `next`, for Flash-Next ModelOpt NVFP4
+with native NEXTN and FR-Spec. Check the settings that change on one or
+two GPUs and keep CPU launch checks separate from hardware results.
 
 - [ ] Maintained profile (Flash-Next native NEXTN MTP): full reasoning, tool, long-context and media suites completed.
 - [ ] Maintained profile: prefill/decode speed and time to first token recorded.
 - [ ] Maintained profile: cache restore checked, including correct answers and actual cache reuse.
-- [ ] Proportionate coverage for behaviour this release changes; a deprecated profile is re-run only when its launch path changed, otherwise its prior dated result is referenced, not reopened.
+- [ ] Check the changed behavior. Link dated evidence for unchanged paths.
 - [ ] New fixes have focused regression checks and completed review.
 - [ ] Results identify the tested source, model and settings. Reused results remain dated; failures are resolved or explicitly discussed.
 
@@ -30,8 +27,8 @@ profile's launch path.
 - [ ] Beta configurator updated for every accepted user-facing change, including defaults, supported combinations and generated startup settings. Record the checked revision on the release item.
 - [ ] Every new user setting appears where needed: native instructions, host container startup files, environment examples and configurator.
 - [ ] Configurator saves, reloads and passes settings to the launched process.
-- [ ] Defaults agree across native launchers, container startup files and generated configurations; 3.2 selects the native-MTP Flash-Next profile with FR-Spec by default, sizes the KV pool automatically, keeps the tiered width policy as the public default on the native-MTP recipes without a new public optimization toggle, and deprecates the 27B and DFlash2 profiles (their fixed-width routing and FlashInfer verification stay in the recipes, but they take no new tuning).
-- [ ] The narrowed GPU build is integrated: RTX PRO 6000 Blackwell inference at TP1/TP2, with Ampere/Ada retained for sidecar image processing. Record actual image identity and size; do not invent a size reduction.
+- [ ] Defaults agree across native, container and generated launches. Check strict thinking on TP1 and TP2 with every width policy and supported scale backend. TP1 defaults to fixed W4 and 7 requests with 36 Mamba slots. TP2 defaults to tiered and 4 requests with 24 slots. Verify explicit overrides and keep diagnostics off by default.
+- [ ] Check the RTX PRO 6000 Blackwell launch settings for TP1 and TP2. Record which GPU configurations ran, the actual image identity and its size. The image retains Ampere and Ada build targets. Rust Chat processes images on CPU.
 - [ ] Fresh-install and upgrade instructions fetch the correct files, including setup updates made after a runtime release.
 - [ ] Version references, image defaults and compatibility hashes are updated.
 - [ ] Update the user-visible Penny Royal version for the release. Before publication, verify its actual output in both the native release environment and built candidate container; record the commands or endpoints and output on the release item. Identify any upstream SGLang package version separately.

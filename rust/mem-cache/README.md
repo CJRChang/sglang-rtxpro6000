@@ -4,16 +4,14 @@ Rust tree core for the Unified Radix Cache, covering Full attention, sliding win
 
 ## Usage
 
-Select the backend with:
+The [Flash-Next recipe](../../configs/pennyroyal/qfn-execution.sh) selects
+the Rust tree automatically. The release image includes the compiled extension.
+For a native checkout, follow the [build instructions](../../BUILD.md#native-extensions-for-the-release).
+The installer places `mem_cache.so` in the Python package. Startup imports it
+directly and stops if it is missing.
 
-```bash
-SGLANG_UNIFIED_RADIX_TREE_CORE_BACKEND=rust
-```
-
-SGLang wheels bundle the production extension. A source checkout falls back to
-the shared fingerprinted Rust-extension cache; it never writes a shared object
-into the Python package. LibTorch and the Python headers come from the running
-interpreter's PyTorch install. PyTorch 2.11 through 2.13 are accepted explicitly,
+LibTorch comes from the active interpreter’s PyTorch installation.
+PyTorch 2.11 through 2.13 are accepted explicitly,
 and `torch_2_13_compat.h` covers two alignment APIs removed in PyTorch 2.13.
 
 ## Development

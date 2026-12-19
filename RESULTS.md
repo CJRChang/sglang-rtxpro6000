@@ -7,6 +7,72 @@ keeps credited external field reports separate from our measurements, including
 week-long agentic use, Max-Q, both model profiles and multi-GPU deployments.
 The older H3PO raw table remains at its existing link.
 
+## Penny Royal 3.3
+
+On December 18, 2026, we tested OrcaRouter Qwen3.8 Flash-Next ModelOpt NVFP4 on one 96 GB RTX PRO 6000 Blackwell. The native FR-Spec recipe used packed expert scales, FP8 E4M3 for both KV pools, fixed W4, seven request slots, 36 device Mamba slots and a 0.97 static memory fraction. We ran at xhigh with 48 GB HiCache. The public recipe starts at medium reasoning and 32 GB HiCache.
+
+Automatic sizing left **1,513,408 GPU KV tokens** shared across requests, up from **1,335,936** in [3.2.2](#penny-royal-322). The two measured configurations differed in width policy, concurrency and host cache budget. The gain of 177,472 tokens (+13.3%) describes the complete configurations.
+
+### Native generation
+
+The final focused run used `50338b41558`. All 12 requests stopped normally. The earlier run on `431d95e4669` included six-way concurrency and all 18 requests stopped normally. Each row below represents one run.
+
+| Native source | Requests generating | Mean tok/s | Sampled peak tok/s | Complete intervals |
+|---|---:|---:|---:|---:|
+| `50338b41558` | 1 | 218.48 | 351.03 | 281 |
+| `50338b41558` | 4 | 556.28 | 683.20 | 179 |
+| `50338b41558` | 7 | 744.64 | 1,092.70 | 144 |
+| `431d95e4669` | 1 | 220.95 | 334.46 | 245 |
+| `431d95e4669` | 4 | 569.71 | 742.82 | 146 |
+| `431d95e4669` | 6 | 678.20 | 817.92 | 144 |
+| `431d95e4669` | 7 | 752.19 | 987.29 | 123 |
+
+The native journal mean weights each rate by elapsed time. The peak is the highest sample in that same set. Concurrent rows are aggregate rates over complete intervals with every request generating. We excluded warmup, intervals crossing into decode, fill and drain. [Measurement method](#how-we-measure-current-penny-performance)
+
+### Cold prompts with warm kernels
+
+Every prompt had zero prefix hits. The short prompt returned `READY` and the long one recovered all three keys on both revisions. Prefill covers scheduler time. Time to first token includes the rest of the client request path.
+
+| Native source | Input tokens | Scheduler prefill | Prefill tok/s | Client time to first token |
+|---|---:|---:|---:|---:|
+| `50338b41558` | 63,906 | 3.951 s | 16,176 | 4.071 s |
+| `50338b41558` | 489,921 | 32.838 s | 14,919 | 34.548 s |
+| `431d95e4669` | 63,906 | 3.887 s | 16,441 | 4.021 s |
+| `431d95e4669` | 489,921 | 34.095 s | 14,369 | 35.960 s |
+
+### Metrics polling
+
+Our benchmark reads `/metrics` every 250 ms alongside ordinary Prometheus monitoring. On the first 3.3 build, each read called back into Python and competed with the scheduler. We repeated the same four 489,921-token prompt variants on each revision, alternating extra polling on, off, off, on. Each cell is mean scheduler prefill time over two runs. All eight requests recovered all three keys.
+
+| Metrics reader | Extra polling on | Ordinary monitoring only |
+|---|---:|---:|
+| Python callback, `7e32f9f4b5f` | 49.98 s | 33.89 s |
+| Rust reader, `431d95e4669` | 33.58 s | 33.84 s |
+
+The Rust reader matched all 300 captured scheduler samples. These timings compare two development revisions of 3.3.
+
+### Large logit bias requests
+
+On December 15 and 18, we streamed a 640-token reply on one RTX PRO 6000. After 36 chunks, we sent a second Chat request with either one token ID or 103,330 IDs in `logit_bias`. We measured the longest gap between chunks the first client received while the requests overlapped.
+
+| Development build | One ID | 103,330 IDs, two trials |
+|---|---:|---:|
+| Before batching, `f7c1de1459d` | 239 ms | 1,910 and 1,567 ms |
+| Batched writes, `9448b33e2bb` | 241 ms | 248 and 207 ms |
+| Rust frontend, December 18, `d0f5b52444b` | 313 and 277 ms | 343 and 355 ms |
+
+On December 18 the large requests still took longer to finish. The multi-second pauses in the other stream did not recur. These are client-visible gaps with a synthetic bias map. [Vasilis Fotopoulos’s report](https://github.com/jpezzulli/pennyroyal/discussions/216) led to [the scheduler change](https://github.com/jpezzulli/pennyroyal/pull/254).
+
+### Qualification by revision
+
+- **Full native suite, `7e32f9f4b5f`.** All nine answers in each reasoning schedule finished naturally, with no looping. Sequential reasoning scored 94.795/100 before a critical retry-logic error capped it at **35/100**. The proposed code would reject a valid retry. Three-user reasoning scored **98.285/100**.
+- **Tools and vision, `7e32f9f4b5f`.** All 30 tool calls parsed and had the expected names and arguments. The automated wording check scored **27/30**. Manual review accepted one spelled-out date and two correct rejections of February 30. Vision and the six-turn agent test with five tool calls passed.
+- **Cache recovery, `7e32f9f4b5f`.** After pressure from independent conversations, a 64K replay had no usable hit. A second run with shared history restored 63,872 tokens and Mamba state from RAM. In a separate fresh process, NIXL FILE restored 31,936 of 31,940 tokens with Mamba state and all three keys correct.
+- **Chat token IDs, `d382c2f0ba6`.** The sealed decode test reached 3,072 output tokens but checks for `choice.token_ids`. The restored Chat API returns `prompt_token_ids` and `response_token_ids` on each choice. Replaying the original request returned all 185 prompt IDs and all 3,072 response IDs. The original harness result remains a miss.
+- **Final focused run, `50338b41558`.** Chat IDs, named Responses tools, streamed Messages, token counting, numeric log probabilities and vision passed. Three conversations with five images totaled 1,433,826 input tokens. Both passes recovered all nine keys and five slide titles. We observed a 489,920-token RAM restore with Mamba state and 1,433,792 GPU tokens reused across the replay. The lowest sampled free GPU memory was 165 MiB. We saw 33 late Triton load advisories and no out-of-memory error, stall, retraction or unplanned restart.
+
+The single-GPU runs used FP8 KV. We did not run a new two-GPU or experimental NVFP4 KV qualification. See [community reports](COMMUNITY-RESULTS.md#flash-next-on-two-gpus) for earlier two-GPU results.
+
 ## Penny Royal 3.2.2
 
 The December 11 native qualification used source `0e1ce6eadcf`, one RTX PRO 6000, Flash-Next ModelOpt NVFP4 with native NEXTN/FR-Spec and **packed expert scales**, the `adaptive` width policy at xhigh, six request slots and 36 Mamba slots, and the 37 GB HiCache budget used for everyday serving. The shared GPU KV pool held **1,335,936 tokens**. This was focused testing of the changed startup path: cold prefill, long-context retrieval, cache restore, dependent tool calls and vision were re-run, and the full reasoning and throughput campaigns were not.
@@ -31,7 +97,7 @@ The cold 489,921-token prompt returned all three keys. In a separate restart che
 - **Packed gate/up tile at 4,096 rows.** The paired warm-kernel, cold-prefix runs recorded with the accepted kernel source on December 10 are listed as the 32-row baseline and then the 64-row selection: **4.686 s → 4.888 s** over a 63,906-token scheduler prefill and **44.462 s → 40.261 s** over a 489,921-token one. The long prefill gains **4.2 s** and the short one gives up **0.2 s**, so the tile is scoped to that dispatch rather than made a general policy. The 64-row output matched the qualified 32-row bytes bit for bit on balanced and skewed frozen routing with actual scales.
 - **Comparison to 3.2.1.** The December 8 packed-scale run at `97cfa361d02` reported 210.05 / 381.27 at one request and 660.46 / 771.26 across six at a 32 GB host cache. The two launches differ in host cache size, source and start path, so that pairing is an observation and not a matched before-and-after.
 - **Container startup.** The local and GitHub Actions images built from `d8828e6a9a9` both generated `READY` on cold and warm starts. With NIXL off and the same writable `/cache` across each pair of starts, each image reused its bulk plan and all 48 packed-scale files. Both passed the two-step tool check. [Image details](release-3.2.2.json)
-- **Topology.** We tested 3.2.2 on one GPU and checked the two-GPU launch settings on CPU. The community tested `3.2.0-tp2-test` and the 3.2.1 release image on two GPUs. [Community field reports](COMMUNITY-RESULTS.md#flash-next-on-two-gpus) · [Discussion #215](https://github.com/jpezzulli/pennyroyal/discussions/215)
+- **Topology.** We tested 3.2.2 on one GPU and checked the two-GPU launch settings on CPU. Community members ran the test image, 3.2.1 and 3.2.2 on two GPUs. [Community field reports](COMMUNITY-RESULTS.md#flash-next-on-two-gpus) · [Discussion #215](https://github.com/jpezzulli/pennyroyal/discussions/215)
 
 [Release record](release-3.2.2.json) · [Release notes](RELEASE_NOTES_3.2.2.md)
 

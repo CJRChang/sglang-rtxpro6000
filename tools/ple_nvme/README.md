@@ -1,10 +1,9 @@
 # Optional NVMe PLE for Flash-Next
 
-`PENNY_PLE_BACKEND=ram` remains the default. Both Flash-Next launcher recipes
-also accept `nvme`; the 27B launcher is unchanged. This changes storage, not
-PLE precision or model weights. Both Flash-Next recipes leave KV capacity to
-the engine's memory-based sizing; either accepts a positive, page-64-aligned
-`MAX_TOTAL_TOKENS` override when you want a cap of your own. A cap limits the pool. Check the startup log for the
+The Flash-Next launcher uses `PENNY_PLE_BACKEND=ram` by default. Select
+`nvme` to stream the same FP8 embedding table from local storage. Penny sizes
+the GPU KV cache automatically in both modes. To cap the pool, set
+`MAX_TOTAL_TOKENS` to a positive multiple of 64. The startup log reports the
 actual allocation, which can be smaller.
 
 The FP8 PLE table occupies approximately 47.68 GiB when pinned in RAM. Streaming
@@ -47,16 +46,14 @@ export PENNY_PLE_NVME_MODEL=/path/on/local-nvme/flash-next-ple
 bash configs/pennyroyal/serve-flash-next-frspec.sh
 ```
 
-Use `serve-flash-next.sh` for the no-FR-Spec variant. Choose `ram` to return to
-the original checkpoint path and pinned-table arguments. No automatic fallback
-occurs when NVMe is explicitly selected. No NUMA or kernel policy is changed.
-Media preprocessing defaults to CPU; `SGLANG_MM_PREPROCESS_DEVICE=cuda:0` and
-`cuda:1` remain available when the chosen device is visible to the process.
+Set `PENNY_PLE_BACKEND=ram` to return to the original pinned table. If the NVMe
+reader fails to start, the launcher reports the error and stops.
+
 Eligible SM120 Flash-Next launches select row-wise FP8 automatically.
 See [online FP8](../../FP8.md) for the private overrides and
 [Docker setup](../../NVME-PLE.md#inside-the-container) for mounted paths.
 The optional reader is imported only in NVMe mode; its registration also requires
-the explicit mode, protecting RAM/27B startup from plugin auto-discovery.
+the explicit mode, so RAM launches skip plugin discovery.
 The launcher requires Pennyroyal adapter build `0.2.0+pennyroyal2`; older local
 adapter builds are rejected because they lack the complete hook-application guard.
 

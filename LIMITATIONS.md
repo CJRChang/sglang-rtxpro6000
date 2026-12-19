@@ -2,28 +2,42 @@
 
 ## Evidence scope
 
-Penny Royal 3.2.2 supports **Qwen3.8 Flash-Next ModelOpt NVFP4** on RTX PRO
-6000 Blackwell with the model’s native NEXTN prediction head. Use the
-checkpoint files in their original shard layout. User-repacked checkpoints
-are outside the supported configuration.
+Penny Royal 3.3.0 supports **Qwen3.8 Flash-Next ModelOpt NVFP4** on RTX PRO
+6000 Blackwell with native NEXTN and FR-Spec. Use the
+checkpoint files in their original distributed shard layout; user-repacked
+checkpoints are outside the supported configuration. The [release
+record](release-3.3.json) names the image identity.
 
 | Configuration | What we checked |
 |---|---|
-| One GPU, FR-Spec (`next`) | The [December 11 native run](RESULTS.md#penny-royal-322) covered generation, prefill, retrieval, NIXL restore, dependent tool calls and vision on one 96 GB card. The [local and hosted images](release-3.2.2.json) passed cold and warm starts, generation and dependent tools with NIXL off. |
-| One GPU, full draft vocabulary (`next-plain`) | A maintained alternative. The 3.2.2 measurements above used FR-Spec. |
-| Two GPUs (TP2) | 3.2.2 launch and configuration checks ran on CPU. [Community GPU results](COMMUNITY-RESULTS.md#flash-next-on-two-gpus) cover the earlier test image and the 3.2.1 release. |
-| 27B and DFlash2 | Deprecated since 3.2. Older launchers and measurements remain available for [legacy setups](CONFIGURATION.md#legacy-profiles). |
+| One GPU, FR-Spec (`next`) | [December 18 native checks](RESULTS.md#qualification-by-revision) covered retrieval, cache reuse, Chat, Responses, Messages and vision. The [December 19 container check](release-3.3.json) also covered dependent tools. |
+| Two GPUs (TP2) | We checked the launch settings on CPU. [Community GPU results](COMMUNITY-RESULTS.md#flash-next-on-two-gpus) cover the earlier test image, 3.2.1 and 3.2.2. |
+
+The December 18 focused run used xhigh reasoning and 48 GB of HiCache. The December 19 container check used the defaults of medium reasoning and 32 GB. Both explicitly disabled NIXL.
+
+## Images in chat
+
+Send PNG or JPEG images as inline base64 data URLs in user messages.
+The Rust Chat Completions endpoint rejects remote URLs, video, audio and
+file parts. Python preprocessing settings do not control the Rust image cache.
 
 ## Memory and startup
 
 - **The 524,288-token limit applies to one request.** All active requests
-  share the GPU pool. More concurrent requests, extra recurrent state slots
-  and image preprocessing on the model GPU can reduce the space available
-  for long prompts. Check the capacity reported at startup.
+  share the GPU pool. More concurrent requests and extra recurrent state
+  slots can reduce the space available for long prompts. Check the capacity
+  reported at startup.
 - **Budget for the model as well as the cache.** The tested FP8 embedding
   table alone occupies 47.68 GiB of host RAM. The default 32 GB HiCache
-  budget is additional. Leave room for loading and the rest of the system.
+  budget is additional. The host Mamba pool is carved from that same
+  budget, not added on top: the December 18 run moved 6.77 GB onto it
+  inside the 48 GB tier. Leave room for loading and the rest of the system.
   [Sizing examples](MEMORY-AND-PERSISTENCE.md#planning-a-single-gpu-installation)
+- **The NEXTN recipes need the Rust serving parts.** These launches serve
+  through the compiled Rust HTTP frontend and run the cache tree in Rust.
+  The image and a complete build carry both, and a launch missing either
+  stops at startup. A buffer-only host cache mode is not supported on the
+  Rust tree, and the offline engine interface refuses the Rust frontend.
 - **Packed expert scales require one GPU.** Two-GPU FR-Spec uses the model’s
   default scales. The packed backend cannot use CPU weight offload, CUDA IPC
   weight caching or live weight updates.
@@ -34,7 +48,7 @@ are outside the supported configuration.
   writable across restarts.
 - **NVMe PLE** requires the matching reader and an immutable local snapshot.
   Invalid snapshots stop startup. If PLE and NIXL share a drive, they compete
-  for I/O. The 3.2.2 startup checks used RAM-backed PLE.
+  for I/O. The 3.3.0 startup checks used RAM-backed PLE.
   [SSD setup and earlier measurements](NVME-PLE.md)
 
 ## HiCache/NIXL
@@ -45,10 +59,21 @@ eviction, incomplete state or changed [namespace](MEMORY-AND-PERSISTENCE.md#repr
 can require recomputation. Keep an independent copy of any conversation you
 need to retain.
 
-The 3.2.2 **489,921-token retrieval** and **31,936-token disk restore** were
-separate checks. The first started cold. The second restored a 31,940-token
-prompt except for four tokens, with its Mamba state, after a process restart.
-The Docker restart checks exercised the model’s startup files with NIXL off.
+Both releases recorded a cold retrieval and a separate restore. For 3.3,
+the December 18 run at `50338b41558` cold-retrieved all three keys in
+**489,921 tokens**, and a separate fresh-process check at `7e32f9f4b5f`
+restored **31,936 of a 31,940-token prompt** through NIXL FILE with all keys.
+The December 11 3.2.2 checks at `0e1ce6eadcf` recorded the same pair, as
+[earlier results](RESULTS.md#penny-royal-322) show. The focused December 18
+run and the December 19 container check each disabled NIXL explicitly;
+`NIXL=off` is an opt-out, not the default. The earlier Docker restart
+checks exercised the model’s startup files with NIXL off.
+
+The experimental NVFP4 KV cache is off and unqualified. It takes an explicit
+`--kv-cache-dtype nvfp4` with `SGLANG_QSA_NVFP4_KV=1`, runs only on SM120
+with the FlashInfer attention paths and a native draft that inherits the KV
+format, keeps the host tier in RAM only without the disk tier, and has no
+configurator selector. No measurement in this guide covers it.
 
 [Issue #217](https://github.com/jpezzulli/pennyroyal/issues/217)
 tracks a TP2 report of short or missing disk writes when the host Mamba
@@ -70,24 +95,21 @@ how much quality changes relative to the original higher-precision model or
 unmodified upstream SGLang. Lossless reconstruction of expert scale bytes
 answers a narrower question about how Penny stores the loaded model.
 
-In the [December 8 suite](RESULTS.md#penny-royal-321), one concurrent answer
-proposed a SQL update without restricting which rows it would change. The
-report also covers tool-scoring exceptions and missing streamed token IDs.
-The December 11 release used focused checks.
+In the [3.3 reasoning suite](RESULTS.md#qualification-by-revision), one
+sequential answer contained a pseudocode error that capped the score at
+35/100. All 30 tool selections and arguments were correct. Three final
+answers missed the scorer’s exact wording.
 For your own tools, inspect the selected function and its arguments as well
 as the final answer. A parseable call can still request the wrong operation.
 
-### Reports under investigation
+### Repeated prompts and quoted markers
 
-- [#84](https://github.com/jpezzulli/pennyroyal/issues/84) reports
-  different next-token log probabilities on repeated long prompts in older
-  versions. The 3.2 replay did not isolate the cause.
-- [#213](https://github.com/jpezzulli/pennyroyal/issues/213) tracks
-  a literal `</parameter>` inside a string argument.
-  [#241](https://github.com/jpezzulli/pennyroyal/issues/241) tracks
-  argument types defined through local JSON Schema `$ref` references.
-  Both are parser investigations prompted by outside reports. Neither
-  establishes an end-to-end failure on Penny Royal 3.2.2.
+On 3.0.2, a user [reported different next-token log probabilities](https://github.com/jpezzulli/pennyroyal/issues/84)
+when repeating the same long prompt. The 3.2 replay did not isolate the cause.
+
+Chat can distinguish a [quoted vision marker](https://github.com/jpezzulli/pennyroyal/pull/280)
+from an attached image. Strict thinking filters tool-call markers in generated
+reasoning. It leaves quoted text in prompts unchanged.
 
 ### 3.1.4 compatibility scope
 
@@ -100,7 +122,7 @@ compaction.
 ## Performance interpretation
 
 Use the native **mean** to compare sustained generation. A sampled peak is
-the highest eligible reporting interval. At four or six requests the rate is
+the highest eligible reporting interval. At more than one request the rate is
 the aggregate across the full batch. Client time to first token, cold prefill,
 restored tokens and time spent running tools measure different parts of a
 request. [Measurement method](RESULTS.md#how-we-measure-current-penny-performance)
@@ -113,8 +135,8 @@ a change to a particular optimization.
 ## Reproducibility
 
 The [native build](BUILD.md) and [prebuilt image](docker/pennyroyal/README.md)
-need a compatible driver and separately downloaded model files. The 3.2.2
-package checks compared installed versions with the qualified host.
+need a compatible driver and separately downloaded model files. The [release record](release-3.3.json) lists the image digest and the package checks against the December 18 native environment.
+
 For a repeatable setup, record your checkpoint revision, launch settings,
 GPU configuration and the source commit or image digest.
 

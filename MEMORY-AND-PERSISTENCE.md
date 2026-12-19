@@ -14,20 +14,27 @@ off NIXL leaves the embedding table, startup caches and RAM tier in place.
 ## Planning a single-GPU installation
 
 These are the defaults for `next`, the Flash-Next ModelOpt NVFP4 recipe with
-native NEXTN and FR-Spec, in Penny Royal 3.2.2.
+native NEXTN and FR-Spec, in Penny Royal 3.3.0. The conversation cache runs on
+the Rust cache tree; a buffer-only host tier is not supported there and stops
+startup before any pool is mounted.
 
 | Resource | Default | What to plan for |
 |---|---|---|
 | Context | 524,288 tokens per request | The prompt, tool history and generated output share this limit. |
 | GPU KV pool | Automatic | Check `max_total_num_tokens` after startup. The pool must serve all active requests. |
-| Request and recurrent state capacity | 4 requests, 24 device Mamba slots | More slots reserve memory that could otherwise hold KV. |
-| HiCache | 32 GB of host RAM | `PENNY_HICACHE_SIZE_GB` uses decimal GB. This budget covers cached KV, sparse index keys and recurrent state. |
+| Request and recurrent state capacity | 7 requests, 36 device Mamba slots | More slots reserve memory that could otherwise hold KV. |
+| HiCache | 32 GB of host RAM | `PENNY_HICACHE_SIZE_GB` uses decimal GB. This one budget covers cached KV, sparse index keys and the host Mamba pool. |
 | RAM-backed PLE | 47.68 GiB for the tested FP8 table | Allow this **in addition** to HiCache, or use the [NVMe option](NVME-PLE.md). |
 | Startup files | Under `$CACHE_BASE/sglang` or `/cache/sglang` in Docker | The tested model used 3.88 GiB for packed scales and 16 MiB for a bulk loading plan, plus separate compiler caches. |
 | Conversation storage | NIXL on | Use a writable local filesystem. [Disk cleanup](#disk-cleanup) depends on the selected recipe. |
 
-On the tested checkpoint, 32 decimal GB of HiCache and the FP8 PLE table
-together account for about **77.5 GiB of host RAM**. Leave additional room for
+On the tested checkpoint, the default 32 decimal GB HiCache budget and the
+FP8 PLE table together account for about **77.5 GiB of host RAM** before
+other allocations. The host Mamba pool is carved from the same tier, not
+added on top of it: the December 18 run moved **6.77 GB** from the KV and
+index share onto host Mamba inside its 48 decimal GB tier, taking that share
+from 4.57 to **11.34 GB** and holding **193 host Mamba slots** — its own
+pool, separate from the 36 device slots. Leave additional room for
 loading weights, server processes, media handling and the operating system.
 The RAM check that selects buffered expert reads is separate from this budget.
 When available memory is low the loader can use direct reads.
@@ -37,13 +44,13 @@ When available memory is low the loader can use direct reads.
 Penny sizes the GPU pool after loading the model. On one GPU, FR-Spec uses
 losslessly [packed expert scales](https://arxiv.org/abs/2612.19178). The kernel reconstructs the original FP8
 scale bytes during inference. Penny releases the packing scratch space before
-sizing KV. Selecting the model’s default scales leaves less space for KV.
+sizing KV, and shares the draft vocabulary there too. Selecting the model’s
+default scales leaves less space for KV.
 
 | Recipe | Static GPU memory fraction | Expert scales |
 |---|---:|---|
 | `next`, one GPU | 0.97 | Packed by default |
 | `next`, two GPUs | 0.94 | Model’s default scales |
-| `next-plain`, one or two GPUs | 0.981 | Model’s default scales with CUTLASS |
 
 The static fraction covers model and cache allocations together.
 `MAX_TOTAL_TOKENS` can cap the shared pool. Increasing it cannot extend
@@ -55,14 +62,22 @@ six request slots and 36 Mamba slots throughout. The pool held 1,134,720
 tokens with default scales, 1,336,128 with packed scales and 1,134,720 after
 switching back. Packing made room for **201,408 more tokens (+17.75%)**.
 
-### What fit in 3.2.2
+<a id="what-fit-in-322"></a>
+
+### What fit in 3.3.0
 
 | One 96 GB RTX PRO 6000, packed scales | Request / Mamba slots | HiCache | Shared GPU KV tokens |
 |---|---:|---:|---:|
+| [December 18 native run](RESULTS.md#penny-royal-33), fixed W4, xhigh | 7 / 36 | 48 GB, host Mamba share 11.34 GB | 1,513,408 |
+| [December 19 container](release-3.3.json), fixed W4, NIXL off | 7 / 36 | 32 GB | 1,513,408 |
 | [December 11 native run](RESULTS.md#penny-royal-322), adaptive width | 6 / 36 | 37 GB | 1,335,936 |
 | [Local and hosted images](release-3.2.2.json), tiered width with NIXL off | 4 / 24 | 32 GB | 1,386,880 cold, 1,386,752 warm |
 
-These are measured allocations. The launches used different settings. To
+These are measured allocations. The launches used different settings. On the
+host side, the December 18 tier stored **2,591,680 tokens** and **193 host
+Mamba slots** within its 48 GB budget, and the December 19 container launch with the
+default 32 GB tier stored **2,046,912 tokens**. Both of those checks turned
+the disk tier off; `NIXL=off` is an opt-out, not the default. To
 adjust concurrency, see the [six-request example](RUN.md#optional-six-request-flash-next-profile)
 and check the pool and request limit your own server reports.
 
@@ -128,9 +143,8 @@ can also cause a miss. Slashes in the name become hyphens, so `team/model` and
 ### Disk cleanup
 
 Two limits can trigger cleanup. The supplied [FR-Spec configuration](configs/pennyroyal/nixl-posix-frspec.toml)
-starts cleanup at **85%** filesystem use and targets **80%**. The
-[plain NEXTN example](configs/pennyroyal/nixl-posix.toml) uses **54.6% / 53%**,
-chosen for a different volume. Other files on the same filesystem count
+starts cleanup at **85%** filesystem use and targets **80%**.
+Other files on the same filesystem count
 toward these thresholds.
 
 You can also set `SGLANG_HICACHE_NIXL_MAX_CACHE_GB` to a soft budget in **GiB**
@@ -142,11 +156,18 @@ each running server uses. [Disk budget settings](RUN.md#limit-nixl-disk-use)
 
 ## Restart evidence
 
-The [December 11 native checks](RESULTS.md#penny-royal-322) used two different
-prompts. Cold retrieval found all three keys in **489,921 tokens**. A separate
-fresh-process test restored **31,936 of 31,940 tokens** plus Mamba state from
-NIXL and returned all three keys. The local and hosted images both reused
-startup files with NIXL off.
+Both releases recorded a cold retrieval and a separate restore. In 3.3,
+the December 18 run at `50338b41558` cold-retrieved all three keys in
+**489,921 tokens**, and a separate
+fresh-process check at `7e32f9f4b5f` restored **31,936 of 31,940 tokens**
+plus Mamba state from NIXL FILE and returned all three keys
+([results](RESULTS.md#penny-royal-33) ·
+[qualification by revision](RESULTS.md#qualification-by-revision)). The
+December 11 3.2.2 checks at `0e1ce6eadcf` recorded the same pair against two
+different prompts ([earlier results](RESULTS.md#penny-royal-322)). The focused December 18 run
+and the December 19 container check each disabled NIXL explicitly;
+`NIXL=off` is an opt-out, not the default. The 3.2.2 local and hosted images
+both reused startup files with NIXL off.
 
 To check a restore, restart with the same namespace and resend the same
 serialized prefix. In the request timing log, `cached_storage_len` counts
@@ -191,4 +212,4 @@ and static fraction differ from the current recipe.
 
 Penny Royal deprecated 27B and both DFlash2 profiles in 3.2. The historical
 27B setup used 96 GB of host memory for target KV and Mamba state plus
-24.83 GB for draft cache. [Legacy profiles](CONFIGURATION.md#legacy-profiles)
+24.83 GB for draft cache. [3.2.2 configuration](https://github.com/jpezzulli/pennyroyal/blob/pennyroyal-v3.2.2/CONFIGURATION.md#legacy-profiles)

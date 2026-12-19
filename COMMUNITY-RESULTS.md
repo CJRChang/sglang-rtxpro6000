@@ -2,9 +2,9 @@
 
 These are results from people running Penny Royal on their own hardware.
 Each report identifies the release, checkpoint and workload. For the
-single-GPU 3.2.2 qualification and its measurement method, see
-[our native results](RESULTS.md#penny-royal-322). Older reports include
-27B and DFlash2, [deprecated in 3.2](CONFIGURATION.md#legacy-profiles).
+single-GPU 3.3 qualification and its measurement method, see
+[our native results](RESULTS.md#penny-royal-33). Older reports include
+27B and DFlash2, [retired in 3.3](CONFIGURATION.md#legacy-profiles).
 
 - [thatcori and paulorsjr on two RTX PRO 6000s with Flash-Next](#flash-next-on-two-gpus)
 - [kazimirek: more than a week of agentic work on a 300 W Max-Q](#kazimirek--a-week-of-agentic-work-on-max-q)
@@ -47,6 +47,15 @@ when estimating how much conversation history fits.
   with the host Mamba pool full, paulorsjr again restored 24,064 tokens.
   [Issue #217](https://github.com/jpezzulli/pennyroyal/issues/217)
   tracks earlier incomplete writes.
+
+### 3.2.2 on two Workstation cards
+
+On December 12, 2026, [paulorsjr tested 3.2.2](https://github.com/jpezzulli/pennyroyal/discussions/215#discussioncomment-20347411)
+on the same two 300 W cards with RadixArk, eight requests and 48 Mamba slots.
+At 0.94, the two six-request runs delivered **1,012–1,050 tok/s** in aggregate
+at the client. A fresh server wrote a new prefix to NIXL and restored **24,064
+tokens** with Mamba state after restart. At 0.97, the second cold 24K request
+ran out of memory on GPU 1 while allocating workspace for the draft head.
 
 ### Why the two-GPU recipe uses 0.94
 
