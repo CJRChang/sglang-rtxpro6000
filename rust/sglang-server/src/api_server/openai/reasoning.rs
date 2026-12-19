@@ -2,10 +2,9 @@
 //!
 //! Mirrors the Python frontend (`sglang.srt.parser.reasoning_parser` +
 //! `serving_chat._process_reasoning_stream`): when the
-//! server was launched with `--reasoning-parser <name>` (and the request keeps
-//! the default `separate_reasoning=true`, which the Dynamo request type cannot
-//! express), the model's `<think>`-style markers are stripped out of `content`
-//! into `reasoning_content` — for unary responses and streaming deltas alike.
+//! server was launched with `--reasoning-parser <name>` and the request keeps
+//! `separate_reasoning=true`, the model's reasoning is delivered separately from
+//! `content`. `stream_reasoning=false` holds that separate block to its boundary.
 //!
 //! The parser lifecycle (lazy build, per-frame incremental split, terminal
 //! flush of *both* buffered columns) lives here so the endpoint cannot drop
@@ -20,6 +19,15 @@ use dynamo_parsers::reasoning::{
 pub(in crate::api_server) struct ReasoningMode {
     name: Option<String>,
     initial_quotes: QuoteTracker,
+    delivery: ReasoningDelivery,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum ReasoningDelivery {
+    #[default]
+    Live,
+    Buffered,
+    Content,
 }
 
 impl From<Option<String>> for ReasoningMode {
@@ -27,11 +35,41 @@ impl From<Option<String>> for ReasoningMode {
         Self {
             name,
             initial_quotes: QuoteTracker::default(),
+            delivery: ReasoningDelivery::Live,
         }
     }
 }
 
 impl ReasoningMode {
+    pub(super) fn with_chat_delivery(
+        mut self,
+        separate: bool,
+        stream: bool,
+        tools_armed: bool,
+    ) -> Self {
+        if !separate {
+            self.delivery = ReasoningDelivery::Content;
+            if !tools_armed {
+                self.name = None;
+            }
+        } else if !stream && self.enabled() {
+            self.delivery = ReasoningDelivery::Buffered;
+        }
+        self
+    }
+
+    pub(super) fn deliver_as_content(&self) -> bool {
+        self.delivery == ReasoningDelivery::Content
+    }
+
+    pub(super) fn suppress_empty_deltas(&self) -> bool {
+        self.delivery != ReasoningDelivery::Live
+    }
+
+    pub(super) fn buffers_reasoning(&self) -> bool {
+        self.delivery == ReasoningDelivery::Buffered
+    }
+
     pub(super) fn continued_qwen3(prefix: &str) -> Self {
         let mut mode = Self::from(Some(QWEN3_PROMPT_OPENED.to_owned()));
         mode.initial_quotes.consume(prefix);
@@ -43,11 +81,21 @@ impl ReasoningMode {
     }
 
     pub(super) fn splitter(&self) -> ReasoningStreamSplitter {
-        ReasoningStreamSplitter::with_quotes(self.name.as_deref(), self.initial_quotes.clone())
+        ReasoningStreamSplitter::with_delivery(
+            self.name.as_deref(),
+            self.initial_quotes.clone(),
+            self.delivery,
+        )
     }
 
     pub(super) fn split_unary(&self, text: &str, token_ids: &[i32]) -> (String, String) {
-        split_unary(self.name.as_deref(), &self.initial_quotes, text, token_ids)
+        split_unary(
+            self.name.as_deref(),
+            &self.initial_quotes,
+            text,
+            token_ids,
+            self.deliver_as_content(),
+        )
     }
 }
 
@@ -84,7 +132,7 @@ pub(super) fn split_reasoning_unary(
     text: &str,
     token_ids: &[i32],
 ) -> (String, String) {
-    split_unary(name, &QuoteTracker::default(), text, token_ids)
+    split_unary(name, &QuoteTracker::default(), text, token_ids, false)
 }
 
 fn split_unary(
@@ -92,13 +140,14 @@ fn split_unary(
     quotes: &QuoteTracker,
     text: &str,
     token_ids: &[i32],
+    preserve_markers: bool,
 ) -> (String, String) {
     let Some(name) = name else {
         return (String::new(), text.to_owned());
     };
     if name == QWEN3_PROMPT_OPENED {
         // Same incremental state machine as streaming, fed in one frame.
-        let mut opened = Qwen3PromptOpened::with_quotes(quotes.clone());
+        let mut opened = Qwen3PromptOpened::with_quotes(quotes.clone(), preserve_markers);
         let (mut reasoning, mut normal) = opened.push(text);
         let (tail_reasoning, tail_normal) = opened.finish();
         reasoning.push_str(&tail_reasoning);
@@ -111,7 +160,17 @@ fn split_unary(
         .filter_map(|&id| u32::try_from(id).ok())
         .collect::<Vec<_>>();
     let split = parser.detect_and_parse_reasoning(text, &token_ids);
-    (split.reasoning_text, split.normal_text)
+    let protected = if preserve_markers {
+        restore_raw_reasoning(
+            &mut text.to_owned(),
+            split.reasoning_text,
+            &split.normal_text,
+            true,
+        )
+    } else {
+        split.reasoning_text
+    };
+    (protected, split.normal_text)
 }
 
 /// Stateful reasoning split for one streaming response. Mirrors Python's
@@ -127,28 +186,58 @@ pub(super) struct ReasoningStreamSplitter {
     name: Option<String>,
     parser: Option<ReasoningParserWrapper>,
     opened: Option<Qwen3PromptOpened>,
+    delivery: ReasoningDelivery,
+    pending: String,
+    close_prefix: usize,
 }
 
 impl ReasoningStreamSplitter {
     #[cfg(test)]
     fn new(name: Option<&str>) -> Self {
-        Self::with_quotes(name, QuoteTracker::default())
+        Self::with_delivery(name, QuoteTracker::default(), ReasoningDelivery::Live)
     }
 
-    fn with_quotes(name: Option<&str>, quotes: QuoteTracker) -> Self {
+    fn with_delivery(
+        name: Option<&str>,
+        quotes: QuoteTracker,
+        delivery: ReasoningDelivery,
+    ) -> Self {
         Self {
             name: name.map(str::to_owned),
-            parser: None,
-            opened: if name == Some(QWEN3_PROMPT_OPENED) {
-                Some(Qwen3PromptOpened::with_quotes(quotes))
-            } else {
-                None
-            },
+            opened: (name == Some(QWEN3_PROMPT_OPENED)).then(|| {
+                Qwen3PromptOpened::with_quotes(quotes, delivery == ReasoningDelivery::Content)
+            }),
+            delivery,
+            ..Self::default()
         }
     }
 
     /// Split one frame's text into `(reasoning_text, normal_text)` deltas.
     pub(super) fn split(&mut self, text: &str, token_ids: &[i32]) -> (String, String) {
+        let (reasoning, normal) = self.split_live(text, token_ids);
+        match self.delivery {
+            ReasoningDelivery::Buffered => {
+                let closed = match self.opened.as_ref() {
+                    Some(opened) => !opened.in_reasoning,
+                    None => self.conventional_think_closed(text, &reasoning),
+                };
+                self.pending.push_str(&reasoning);
+                if closed || !normal.is_empty() {
+                    (std::mem::take(&mut self.pending), normal)
+                } else {
+                    (String::new(), normal)
+                }
+            }
+            ReasoningDelivery::Content if self.opened.is_none() && self.parser.is_some() => {
+                self.pending.push_str(text);
+                let protected = restore_raw_reasoning(&mut self.pending, reasoning, &normal, false);
+                (protected, normal)
+            }
+            _ => (reasoning, normal),
+        }
+    }
+
+    fn split_live(&mut self, text: &str, token_ids: &[i32]) -> (String, String) {
         if let Some(opened) = self.opened.as_mut() {
             return opened.push(text);
         }
@@ -169,14 +258,92 @@ impl ReasoningStreamSplitter {
     /// Flush the parser-buffered tail at stream end, releasing both columns.
     pub(super) fn finish(&mut self) -> (String, String) {
         if let Some(opened) = self.opened.take() {
-            return opened.finish();
+            let (reasoning, normal) = opened.finish();
+            return (self.finish_reasoning(reasoning, &normal), normal);
         }
-        let Some(parser) = self.parser.as_mut() else {
-            return (String::new(), String::new());
-        };
-        let tail = parser.finish_reasoning_stream();
-        (tail.reasoning_text, tail.normal_text)
+        let tail = self
+            .parser
+            .as_mut()
+            .map(|parser| parser.finish_reasoning_stream())
+            .unwrap_or_default();
+        let reasoning = self.finish_reasoning(tail.reasoning_text, &tail.normal_text);
+        (reasoning, tail.normal_text)
     }
+
+    fn finish_reasoning(&mut self, reasoning: String, normal: &str) -> String {
+        match self.delivery {
+            ReasoningDelivery::Buffered => {
+                self.pending.push_str(&reasoning);
+                std::mem::take(&mut self.pending)
+            }
+            ReasoningDelivery::Content if self.parser.is_some() => {
+                restore_raw_reasoning(&mut self.pending, reasoning, normal, true)
+            }
+            _ => reasoning,
+        }
+    }
+
+    // Dynamo reports both text columns without a boundary event. Recognize
+    // a conventional close on a marker-only step when the parser swallowed it.
+    // The local Qwen parser reports its transition directly.
+    fn conventional_think_closed(&mut self, text: &str, reasoning: &str) -> bool {
+        let remaining = &THINK_CLOSE[self.close_prefix..];
+        let closed = text.ends_with(THINK_CLOSE) || (self.close_prefix != 0 && text == remaining);
+        self.close_prefix = if remaining.starts_with(text) && text.len() < remaining.len() {
+            self.close_prefix + text.len()
+        } else {
+            (1..=text.len().min(THINK_CLOSE.len() - 1))
+                .rev()
+                .find(|&length| text.as_bytes().ends_with(&THINK_CLOSE.as_bytes()[..length]))
+                .unwrap_or(0)
+        };
+        closed && !reasoning.ends_with(THINK_CLOSE)
+    }
+}
+
+/// Preserve the bytes surrounding a verbatim reasoning prefix for parsers
+/// whose API returns text rather than source spans. Only their original
+/// `normal` output is eligible for tool parsing. The local prompt-opened
+/// Qwen parser preserves markers directly at its authoritative boundaries.
+fn restore_raw_reasoning(
+    pending: &mut String,
+    reasoning: String,
+    normal: &str,
+    end: bool,
+) -> String {
+    let past_open = if pending.starts_with(THINK_OPEN) && !reasoning.starts_with(THINK_OPEN) {
+        THINK_OPEN.len()
+    } else {
+        0
+    };
+    let reasoning_end = if reasoning.is_empty() {
+        0
+    } else if let Some(offset) = pending[past_open..].find(&reasoning) {
+        past_open + offset + reasoning.len()
+    } else {
+        pending.clear();
+        return reasoning;
+    };
+    if !normal.is_empty() {
+        let remaining = &pending[reasoning_end..];
+        let rest = remaining.strip_prefix(THINK_CLOSE).unwrap_or(remaining);
+        let offset = rest
+            .find(normal)
+            .map(|offset| remaining.len() - rest.len() + offset);
+        let Some(offset) = offset.or_else(|| remaining.find(normal)) else {
+            pending.clear();
+            return reasoning;
+        };
+        let start = reasoning_end + offset;
+        let rest = pending.split_off(start + normal.len());
+        pending.truncate(start);
+        return std::mem::replace(pending, rest);
+    }
+    if end || matches!(&pending[reasoning_end..], THINK_OPEN | THINK_CLOSE) {
+        return std::mem::take(pending);
+    }
+    let rest = pending.split_off(reasoning_end);
+    std::mem::replace(pending, rest)
 }
 
 /// Internal selector for the prompt-prefilled Qwen3 path: the generation
@@ -205,6 +372,7 @@ pub(super) struct Qwen3PromptOpened {
     buffer: String,
     in_reasoning: bool,
     quotes: QuoteTracker,
+    preserve_markers: bool,
     /// Until decided, the buffer may still be a strict prefix of the opening
     /// delimiter (e.g. an empty or split first frame), and the swallow must
     /// wait — emitting early would leak a re-emitted opener.
@@ -214,14 +382,15 @@ pub(super) struct Qwen3PromptOpened {
 impl Qwen3PromptOpened {
     #[cfg(test)]
     fn new() -> Self {
-        Self::with_quotes(QuoteTracker::default())
+        Self::with_quotes(QuoteTracker::default(), false)
     }
 
-    fn with_quotes(quotes: QuoteTracker) -> Self {
+    fn with_quotes(quotes: QuoteTracker, preserve_markers: bool) -> Self {
         Self {
             buffer: String::new(),
             in_reasoning: true,
             quotes,
+            preserve_markers,
             opener_swallowed: false,
         }
     }
@@ -234,6 +403,9 @@ impl Qwen3PromptOpened {
                 self.opener_swallowed = true;
                 if decision {
                     // A model that re-emits the opener the prompt already wrote.
+                    if self.preserve_markers {
+                        reasoning.push_str(&self.buffer[..THINK_OPEN.len()]);
+                    }
                     self.buffer = self.buffer[THINK_OPEN.len()..].to_owned();
                 }
             }
@@ -254,6 +426,9 @@ impl Qwen3PromptOpened {
                 let prefix = buf[..end].to_owned();
                 self.quotes.consume(&prefix);
                 reasoning.push_str(&prefix);
+                if self.preserve_markers {
+                    reasoning.push_str(&buf[end..end + THINK_CLOSE.len()]);
+                }
                 self.buffer.push_str(&buf[end + THINK_CLOSE.len()..]);
                 self.in_reasoning = false;
                 continue;
@@ -612,8 +787,8 @@ impl QuoteTracker {
 #[cfg(test)]
 mod tests {
     use super::{
-        QWEN3_PROMPT_OPENED, Qwen3PromptOpened, ReasoningStreamSplitter, build_reasoning_parser,
-        split_reasoning_unary,
+        QWEN3_PROMPT_OPENED, Qwen3PromptOpened, ReasoningDelivery, ReasoningStreamSplitter,
+        build_reasoning_parser, split_reasoning_unary,
     };
     use dynamo_parsers::reasoning::ReasoningParser;
 
@@ -666,6 +841,34 @@ mod tests {
         normal.push_str(&tail.normal_text);
         assert_eq!(reasoning, "reason");
         assert_eq!(normal, "answer");
+    }
+
+    #[test]
+    fn buffered_reasoning_releases_on_a_close_without_answer_text() {
+        for name in [QWEN3_PROMPT_OPENED, "deepseek-r1", "qwen3"] {
+            let mut splitter = ReasoningStreamSplitter::with_delivery(
+                Some(name),
+                Default::default(),
+                ReasoningDelivery::Buffered,
+            );
+            for part in ["<think>", "reason", "ing", "</th", "in"] {
+                assert_eq!(
+                    splitter.split(part, &[]),
+                    (String::new(), String::new()),
+                    "{name}: {part}"
+                );
+            }
+            assert_eq!(
+                splitter.split("k>", &[]),
+                ("reasoning".into(), String::new()),
+                "{name}"
+            );
+            assert_eq!(
+                splitter.split("answer", &[]),
+                (String::new(), "answer".into()),
+                "{name}"
+            );
+        }
     }
 
     #[test]

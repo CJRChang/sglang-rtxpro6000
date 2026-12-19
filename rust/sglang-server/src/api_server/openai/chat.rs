@@ -76,6 +76,15 @@ fn take_body_flag(body: &mut Value, name: &str) -> Option<bool> {
     }
 }
 
+/// The reasoning delivery fields use the same Python bool coercion and default to true.
+fn take_reasoning_switch(body: &mut Value, name: &str) -> Option<bool> {
+    if body.get(name).is_none() {
+        Some(true)
+    } else {
+        take_body_flag(body, name)
+    }
+}
+
 /// Read a nullable sampling field before the typed request drops it.
 fn body_lax_float(body: &Value, name: &str) -> Result<Option<f64>, ()> {
     match body.get(name).filter(|value| !value.is_null()) {
@@ -370,6 +379,20 @@ async fn chat_completions(
             false,
         );
     };
+    let Some(separate_reasoning) = take_reasoning_switch(&mut body, "separate_reasoning") else {
+        return openai_error(
+            StatusCode::BAD_REQUEST,
+            "separate_reasoning must be a boolean",
+            false,
+        );
+    };
+    let Some(stream_reasoning) = take_reasoning_switch(&mut body, "stream_reasoning") else {
+        return openai_error(
+            StatusCode::BAD_REQUEST,
+            "stream_reasoning must be a boolean",
+            false,
+        );
+    };
     let generation_controls = match ChatGenerationControls::take(&mut body) {
         Ok(controls) => controls,
         Err(message) => return openai_error(StatusCode::BAD_REQUEST, message, false),
@@ -470,15 +493,15 @@ async fn chat_completions(
         Err(response) => return response,
     };
 
-    // Python gates the split on `request.separate_reasoning` (default true);
-    // the Dynamo request type has no such field, so it is always on when the
-    // server was launched with `--reasoning-parser`. The choice is made AFTER
-    // rendering, where the generation suffix is known.
+    // Rendering decides the parser's initial state and scheduler requirement.
+    // The request switches affect only delivery, after that choice is made.
     let (reasoning_parser, require_reasoning) = reasoning_for_chat_continuation(
         state.server_args.reasoning_parser.as_deref(),
         &prompt,
         assistant_prefix.as_deref(),
     );
+    let reasoning_parser =
+        reasoning_parser.with_chat_delivery(separate_reasoning, stream_reasoning, tools_enabled);
 
     // Python sends a text prompt back through the tokenizer for multimodal
     // models, even when the request has no image. Only media from the rendered
@@ -1900,14 +1923,23 @@ pub(in crate::api_server) async fn unary_chat(
         // Split reasoning markers out of the content first (Python splits
         // before tool-call parsing too), then parse tool calls on the clean
         // normal text.
-        let (reasoning_text, text) = reasoning_parser.split_unary(&output.text, &output.token_ids);
-        let (content, tool_calls) = parse_chat_tool_calls(
+        let (mut reasoning_text, text) =
+            reasoning_parser.split_unary(&output.text, &output.token_ids);
+        let (mut content, tool_calls) = parse_chat_tool_calls(
             text,
             parser.as_deref(),
             tools.as_deref(),
             parallel_tool_calls,
         )
         .await;
+        if reasoning_parser.deliver_as_content() {
+            content = if tool_calls.is_some() {
+                std::mem::take(&mut reasoning_text) + &content
+            } else {
+                reasoning_text.clear();
+                output.text
+            };
+        }
         // The public `stop` also covers scheduler fallbacks. Promote only native stops.
         let finish_reason = if tool_calls.is_some()
             && output
@@ -2083,6 +2115,8 @@ pub(in crate::api_server) fn chat_event_stream(
 ) -> impl futures::Stream<Item = String> {
     let count = submitted.len();
     let reasoning_parser = reasoning_parser.into();
+    let deliver_reasoning_as_content = reasoning_parser.deliver_as_content();
+    let suppress_empty_deltas = reasoning_parser.suppress_empty_deltas();
     let raw = async_stream::stream! {
         let count = submitted.len();
         let mut rids = Vec::with_capacity(count);
@@ -2118,6 +2152,11 @@ pub(in crate::api_server) fn chat_event_stream(
                 vec![]
             };
         let reasoning_enabled = !reasoning_splitters.is_empty();
+        let mut deferred_logprobs = if reasoning_parser.buffers_reasoning() && want_logprobs {
+            vec![Vec::new(); count]
+        } else {
+            Vec::new()
+        };
 
         for (index, rid, rx) in submitted {
             rids.push(rid);
@@ -2230,6 +2269,11 @@ pub(in crate::api_server) fn chat_event_stream(
                     reasoning_splitters[index].split(&output.text, &output.token_ids);
                 let mut remaining_logprobs =
                     want_logprobs.then(|| chat_logprobs(output.extras.as_deref()));
+                if let Some(deferred) = deferred_logprobs.get_mut(index)
+                    && let Some(logprobs) = remaining_logprobs.take()
+                {
+                    deferred.extend(logprobs.content.unwrap_or_default());
+                }
                 if !reasoning_text.is_empty() {
                     emitted.push(ChatChoiceStream {
                         index: u32::try_from(index).unwrap_or(u32::MAX),
@@ -2268,17 +2312,23 @@ pub(in crate::api_server) fn chat_event_stream(
                     emitted.extend(unattached);
                 }
             } else {
-                emitted.push(ChatChoiceStream {
-                    index: u32::try_from(index).unwrap_or(u32::MAX),
-                    delta: chat_delta(
-                        (!output.text.is_empty()).then_some(output.text),
-                        None,
-                        None,
-                        None,
-                    ),
-                    finish_reason: None,
-                    logprobs: want_logprobs.then(|| chat_logprobs(output.extras.as_deref())),
+                let logprobs = want_logprobs.then(|| chat_logprobs(output.extras.as_deref()));
+                let has_logprobs = logprobs.as_ref().is_some_and(|logprobs| {
+                    logprobs.content.as_ref().is_some_and(|tokens| !tokens.is_empty())
                 });
+                if !suppress_empty_deltas || !output.text.is_empty() || has_logprobs {
+                    emitted.push(ChatChoiceStream {
+                        index: u32::try_from(index).unwrap_or(u32::MAX),
+                        delta: chat_delta(
+                            (!output.text.is_empty()).then_some(output.text),
+                            None,
+                            None,
+                            None,
+                        ),
+                        finish_reason: None,
+                        logprobs,
+                    });
+                }
             };
             // Flush the choice's buffered reasoning tail before its terminal
             // frame (Python `parse_stream_end`, which skips aborts — abort
@@ -2303,11 +2353,31 @@ pub(in crate::api_server) fn chat_event_stream(
                     });
                 }
             }
+            if let Some(deferred) = deferred_logprobs.get_mut(index)
+                && !deferred.is_empty()
+                && (!emitted.is_empty() || finish_reason.is_some())
+            {
+                let logprobs = Some(ChatChoiceLogprobs {
+                    content: Some(std::mem::take(deferred)),
+                    refusal: None,
+                });
+                if let Some(first) = emitted.first_mut() {
+                    first.logprobs = logprobs;
+                } else {
+                    emitted.push(ChatChoiceStream {
+                        index: u32::try_from(index).unwrap_or(u32::MAX),
+                        delta: chat_delta(None, None, None, None),
+                        finish_reason: None,
+                        logprobs,
+                    });
+                }
+            }
             // The finish reason rides the last emitted chunk (the wire format
             // the equivalence tests pin); a step whose text was entirely
             // buffered inside the parser still gets a finish-only frame.
             match emitted.last_mut() {
                 Some(last) => last.finish_reason = finish_reason,
+                None if suppress_empty_deltas && finish_reason.is_none() => {},
                 None => emitted.push(ChatChoiceStream {
                     index: u32::try_from(index).unwrap_or(u32::MAX),
                     delta: chat_delta(None, None, None, None),
@@ -2429,6 +2499,20 @@ pub(in crate::api_server) fn chat_event_stream(
                 continue;
             }
             if let Some(response) = item.data.as_mut() {
+                if deliver_reasoning_as_content {
+                    // Protected bytes travel on their own lane until the tool
+                    // jail has seen the eligible normal text.
+                    for choice in &mut response.choices {
+                        if let Some(mut protected) = choice.delta.reasoning_content.take() {
+                            if let Some(ChatCompletionMessageContent::Text(content)) =
+                                &choice.delta.content
+                            {
+                                protected.push_str(content);
+                            }
+                            choice.delta.content = Some(ChatCompletionMessageContent::Text(protected));
+                        }
+                    }
+                }
                 if !parallel_tool_calls {
                     for choice in &mut response.choices {
                         let index = choice.index as usize;
@@ -4679,6 +4763,157 @@ mod tests {
         assert!(value["choices"][0]["message"]["reasoning_content"].is_string());
     }
 
+    async fn reasoning_delivery_response(extra: Value, parts: &[&str]) -> Vec<Value> {
+        let (senders, mock) = mock_scheduler();
+        let state = Arc::new(AppState {
+            senders,
+            response_buf: 16,
+            server_args: Arc::new(ServerArgs {
+                served_model_name: "model".into(),
+                reasoning_parser: Some("qwen3".into()),
+                tool_call_parser: Some("qwen3_coder".into()),
+                ..Default::default()
+            }),
+            chat_formatter: Some(vision_formatter()),
+            tokenizer: None,
+            response_activity: Default::default(),
+        });
+        let mut body = json!({
+            "model": "model", "reasoning_effort": "high",
+            "messages": [{"role": "user", "content": "hi"}],
+        });
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let streaming = body["stream"] == true;
+        let thinking = body["reasoning_effort"] != "none";
+        let task = tokio::spawn(post_json(
+            routes().with_state(state),
+            "/v1/chat/completions",
+            body,
+        ));
+        let (rid, sink, generation) = tokio::time::timeout(RECV_TIMEOUT, take_generate(&mock))
+            .await
+            .expect("route submits generation");
+        assert_eq!(generation.require_reasoning, thinking);
+        for (index, part) in parts.iter().enumerate() {
+            sink.try_send(chunk(rid.as_str(), part, index + 1 == parts.len()))
+                .unwrap();
+        }
+        let response = task.await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        if !streaming {
+            return vec![body_json(response).await];
+        }
+        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let sse = std::str::from_utf8(&bytes).unwrap();
+        assert!(sse.ends_with("data: [DONE]\n\n"), "{sse}");
+        sse.lines()
+            .filter_map(|line| line.strip_prefix("data: "))
+            .filter(|data| *data != "[DONE]")
+            .map(|data| serde_json::from_str(data).unwrap())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn chat_reasoning_delivery_stream_switches() {
+        let parts = ["<thi", "nk>Al", "pha", "</th", "ink>", "An", "swer"];
+        for (flags, reasoning, content) in [
+            (
+                json!({"stream": true}),
+                vec!["Al", "pha"],
+                vec!["An", "swer"],
+            ),
+            (
+                json!({"stream": true, "stream_reasoning": false}),
+                vec!["Alpha"],
+                vec!["An", "swer"],
+            ),
+            (
+                json!({"stream": true, "separate_reasoning": false, "stream_reasoning": false}),
+                vec![],
+                parts.to_vec(),
+            ),
+        ] {
+            let frames = reasoning_delivery_response(flags.clone(), &parts).await;
+            let text_frames = frames
+                .iter()
+                .skip(1)
+                .filter(|frame| {
+                    let delta = &frame["choices"][0]["delta"];
+                    delta["reasoning_content"].is_string() || delta["content"].is_string()
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                text_frames.len(),
+                reasoning.len() + content.len(),
+                "{flags}: {frames:?}"
+            );
+            if flags["stream_reasoning"] == false {
+                assert_eq!(frames.len(), text_frames.len() + 1, "{flags}: {frames:?}");
+            }
+            let expected = reasoning
+                .into_iter()
+                .map(|text| ("reasoning_content", text))
+                .chain(content.into_iter().map(|text| ("content", text)));
+            for (frame, (key, expected)) in text_frames.into_iter().zip(expected) {
+                let delta = &frame["choices"][0]["delta"];
+                assert_eq!(delta[key], expected, "{frame}");
+            }
+            assert_eq!(
+                frames.last().unwrap()["choices"][0]["finish_reason"],
+                "stop"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn chat_reasoning_delivery_keeps_qwen_examples_out_of_tool_parser() {
+        let call = "<tool_call>\n<function=ping>\n</function>\n</tool_call>";
+        for (effort, actual_call) in [("high", false), ("high", true), ("none", true)] {
+            for streaming in [false, true] {
+                let frames = reasoning_delivery_response(json!({
+                    "stream": streaming, "separate_reasoning": false,
+                    "reasoning_effort": effort,
+                    "tools": [{"type":"function", "function":{"name":"ping", "parameters":{"type":"object", "properties":{}}}}],
+                }), &[
+                    "<thi", "nk>Example `", call, "`.", "</th", "ink>",
+                    if actual_call { call } else { "Answer" },
+                ]).await;
+                let choices = frames.iter().filter_map(|frame| frame["choices"].get(0));
+                let mut content = String::new();
+                let mut names = Vec::new();
+                for choice in choices {
+                    let payload = &choice[if streaming { "delta" } else { "message" }];
+                    assert!(payload["reasoning_content"].is_null(), "{choice}");
+                    if let Some(fragment) = payload["content"].as_str() {
+                        content.push_str(fragment);
+                    }
+                    if let Some(calls) = payload["tool_calls"].as_array() {
+                        names.extend(
+                            calls
+                                .iter()
+                                .filter_map(|call| call["function"]["name"].as_str()),
+                        );
+                    }
+                }
+                let answer = if actual_call { "" } else { "Answer" };
+                assert_eq!(
+                    content,
+                    format!("<think>Example `{call}`.</think>{answer}"),
+                    "{effort}, stream={streaming}: {frames:?}"
+                );
+                assert_eq!(names, if actual_call { vec!["ping"] } else { vec![] });
+                assert_eq!(
+                    frames.last().unwrap()["choices"][0]["finish_reason"],
+                    if actual_call { "tool_calls" } else { "stop" }
+                );
+            }
+        }
+    }
+
     #[tokio::test]
     async fn streaming_chat_separates_reasoning_into_own_deltas() {
         let (choice, tx) = chat_submitted(0, "r0");
@@ -5276,7 +5511,6 @@ mod tests {
     /// flushes unattached positions at the end of the step for the same reason.
     #[tokio::test]
     async fn streaming_reasoning_parser_keeps_unattached_logprob_positions() {
-        let (choice, tx) = chat_submitted(0, "r0");
         let step = |text: &str, token: i32, done: bool| {
             let output = ChunkEvent {
                 rid: "r0".into(),
@@ -5303,51 +5537,63 @@ mod tests {
                 ResponseItem::Frame(output)
             }
         };
-        tx.send(step("a", 7, false)).await.unwrap();
-        // Terminal step: one token, one logprob, and no text the parser would release.
-        tx.send(step("", 8, true)).await.unwrap();
+        for (live, positions, terminal, final_pos) in
+            [(true, vec![1, 1], 2, 0), (false, vec![2], 1, 1)]
+        {
+            let (choice, tx) = chat_submitted(0, "r0");
+            tx.send(step("a", 7, false)).await.unwrap();
+            // Terminal step: one token, one logprob, and no text the parser would release.
+            tx.send(step("", 8, true)).await.unwrap();
 
-        let stream = chat_event_stream(
-            vec![choice],
-            AbortGuard::new_empty(senders()),
-            "chatcmpl-test".into(),
-            "model".into(),
-            1,
-            true, // logprobs requested
-            false,
-            false,
-            None,
-            Some("deepseek-r1".into()),
-            None,
-            None,
-            false,
-            true,
-            None,
-            None,
-            true,
-        );
-        futures::pin_mut!(stream);
-        let frames: Vec<String> = stream.collect().await;
-        let positions: Vec<usize> = frames
-            .iter()
-            .filter_map(|frame| serde_json::from_str::<serde_json::Value>(frame).ok())
-            .filter_map(|frame| {
-                frame["choices"][0]["logprobs"]["content"]
-                    .as_array()
-                    .map(|tokens| tokens.len())
-            })
-            .collect();
-        assert_eq!(
-            positions,
-            vec![1, 1],
-            "both steps reported, none swallowed: {frames:?}"
-        );
-        let terminal: serde_json::Value = serde_json::from_str(&frames[2]).unwrap();
-        assert_eq!(terminal["choices"][0]["finish_reason"], "stop");
-        assert_eq!(
-            terminal["choices"][0]["logprobs"]["content"][0]["token_id"],
-            8
-        );
+            let stream = chat_event_stream(
+                vec![choice],
+                AbortGuard::new_empty(senders()),
+                "chatcmpl-test".into(),
+                "model".into(),
+                1,
+                true, // logprobs requested
+                false,
+                false,
+                None,
+                super::ReasoningMode::from(Some("deepseek-r1".into()))
+                    .with_chat_delivery(true, live, false),
+                None,
+                None,
+                false,
+                true,
+                None,
+                None,
+                true,
+            );
+            futures::pin_mut!(stream);
+            let frames: Vec<String> = stream.collect().await;
+            let observed: Vec<usize> = frames
+                .iter()
+                .filter_map(|frame| serde_json::from_str::<serde_json::Value>(frame).ok())
+                .filter_map(|frame| {
+                    frame["choices"][0]["logprobs"]["content"]
+                        .as_array()
+                        .map(|tokens| tokens.len())
+                })
+                .collect();
+            assert_eq!(
+                observed, positions,
+                "both steps reported, none swallowed: {frames:?}"
+            );
+            let terminal: serde_json::Value = serde_json::from_str(&frames[terminal]).unwrap();
+            assert_eq!(terminal["choices"][0]["finish_reason"], "stop");
+            assert_eq!(
+                terminal["choices"][0]["logprobs"]["content"][final_pos]["token_id"],
+                8
+            );
+            if !live {
+                assert_eq!(terminal["choices"][0]["delta"]["reasoning_content"], "a");
+                assert_eq!(
+                    terminal["choices"][0]["logprobs"]["content"][0]["token_id"],
+                    7
+                );
+            }
+        }
     }
 
     // ------------------------------------------------------------------
