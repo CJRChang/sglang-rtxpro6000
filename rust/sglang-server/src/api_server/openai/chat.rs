@@ -33,7 +33,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::super::guard::AbortGuard;
 use super::completions::completion_usage;
-use super::reasoning::{QWEN3_PROMPT_OPENED, ReasoningStreamSplitter, split_reasoning_unary};
+use super::reasoning::{QWEN3_PROMPT_OPENED, ReasoningMode, THINK_CLOSE, THINK_OPEN};
 use super::tools::{
     apply_tool_calling_jail, apply_tool_constraint, chat_delta, chat_finish_reason,
     dynamo_parser_name, dynamo_tool_choice, parse_chat_tool_calls,
@@ -50,12 +50,15 @@ use crate::message::response::{ChunkExtras, ResponseItem};
 use crate::message::sampling::SamplingParams;
 use crate::message::types::OneOrMany;
 
+const IMAGE_PAD: &str = "<|image_pad|>";
+
 pub(super) fn routes() -> Router<Arc<AppState>> {
     Router::new().route("/v1/chat/completions", post(chat_completions))
 }
 
 /// Take one of the chat body's non-OpenAI boolean flags out of it
-/// (`return_token_ids`, `return_prompt_token_ids`, `no_stop_trim`). An absent
+/// (`return_token_ids`, `return_prompt_token_ids`, `no_stop_trim`,
+/// `continue_final_message`). An absent
 /// flag defaults to false in `protocol.py`. Pydantic's lax bool coercion rejects
 /// `null`, `2`, `"maybe"`, and padded strings. The caller returns a 400 for those
 /// values. Remove the field before the Dynamo request is deserialized.
@@ -360,6 +363,13 @@ async fn chat_completions(
             false,
         );
     };
+    let Some(continue_final_message) = take_body_flag(&mut body, "continue_final_message") else {
+        return openai_error(
+            StatusCode::BAD_REQUEST,
+            "continue_final_message must be a boolean",
+            false,
+        );
+    };
     let generation_controls = match ChatGenerationControls::take(&mut body) {
         Ok(controls) => controls,
         Err(message) => return openai_error(StatusCode::BAD_REQUEST, message, false),
@@ -444,15 +454,17 @@ async fn chat_completions(
 
     let RenderedChat {
         request,
-        prompt,
+        mut prompt,
+        mut assistant_prefix,
         image_data,
-        image_slots,
+        mut image_slots,
     } = match render_chat_request(
         &state,
         request,
         request_template_kwargs,
         raw_tools,
         ImageRoles::User,
+        continue_final_message,
     ) {
         Ok(prepared) => prepared,
         Err(response) => return response,
@@ -462,8 +474,27 @@ async fn chat_completions(
     // the Dynamo request type has no such field, so it is always on when the
     // server was launched with `--reasoning-parser`. The choice is made AFTER
     // rendering, where the generation suffix is known.
-    let (reasoning_parser, require_reasoning) =
-        reasoning_for_prompt(state.server_args.reasoning_parser.as_deref(), &prompt);
+    let (reasoning_parser, require_reasoning) = reasoning_for_chat_continuation(
+        state.server_args.reasoning_parser.as_deref(),
+        &prompt,
+        assistant_prefix.as_deref(),
+    );
+
+    // Python sends a text prompt back through the tokenizer for multimodal
+    // models, even when the request has no image. Only media from the rendered
+    // history can consume image slots; placeholder text in the prefix is literal.
+    if state.server_args.model_is_multimodal()
+        && let Some(prefix) = assistant_prefix.take()
+    {
+        let literal_slots = prefix.matches(IMAGE_PAD).count();
+        if literal_slots != 0
+            && let Some(images) = image_data.as_ref().and_then(rmpv::Value::as_array)
+        {
+            let slots = image_slots.get_or_insert_with(|| vec![true; images.len()]);
+            slots.resize(slots.len() + literal_slots, false);
+        }
+        prompt.push_str(&prefix);
+    }
 
     // Resolve these two model defaults only for Chat. Messages shares the CHAT
     // constant and must retain its original values.
@@ -563,6 +594,11 @@ async fn chat_completions(
         let native = GenerateRequest {
             rid: rid.clone(),
             text: Some(choice_prompt),
+            assistant_prefix: if index + 1 == n {
+                assistant_prefix.take()
+            } else {
+                assistant_prefix.clone()
+            },
             prompt_token_ids: cell.clone(),
             // Rendered templates own their special tokens — the pool must not
             // add another BOS/EOS (Python's `add_special_tokens=False`).
@@ -774,12 +810,14 @@ pub(in crate::api_server) fn prepare_chat_with_media(
         prompt,
         image_data,
         image_slots,
+        ..
     } = render_chat_request(
         state,
         request,
         request_template_kwargs,
         raw_tools,
         ImageRoles::UserAndTool,
+        false,
     )?;
     let mm = image_data.map(|data| chat_mm(data, image_slots));
     Ok((request, prompt, mm))
@@ -788,6 +826,7 @@ pub(in crate::api_server) fn prepare_chat_with_media(
 struct RenderedChat {
     request: CreateChatCompletionRequest,
     prompt: String,
+    assistant_prefix: Option<String>,
     image_data: Option<rmpv::Value>,
     image_slots: Option<Vec<bool>>,
 }
@@ -810,6 +849,7 @@ fn render_chat_request(
     request_template_kwargs: Option<Map<String, Value>>,
     raw_tools: Option<Value>,
     roles: ImageRoles,
+    continue_final_message: bool,
 ) -> Result<RenderedChat, Response> {
     let Some(formatter) = state.chat_formatter.clone() else {
         return Err(openai_error(
@@ -831,8 +871,14 @@ fn render_chat_request(
     // Python `_apply_jinja_template` runs `normalize_assistant_tool_call_arguments`
     // over the history before rendering; malformed assistant tool-call arguments
     // 400 rather than reaching the template raw.
-    let history_messages = normalized_chat_messages(&request)
+    let mut history_messages = normalized_chat_messages(&request)
         .map_err(|message| openai_error(StatusCode::BAD_REQUEST, message, false))?;
+    let assistant_prefix =
+        if continue_final_message && matches!(formatter, ChatFormatter::HuggingFace(_)) {
+            take_final_assistant_text(&mut history_messages)
+        } else {
+            None
+        };
     let images = chat_image_data(&history_messages, roles)
         .map_err(|message| openai_error(StatusCode::BAD_REQUEST, message, false))?;
     // The pipeline's own per-request item budget: the same borrowed constant the
@@ -895,9 +941,24 @@ fn render_chat_request(
     Ok(RenderedChat {
         request,
         prompt,
+        assistant_prefix,
         image_data: chat_image_payload(images),
         image_slots,
     })
+}
+
+fn take_final_assistant_text(messages: &mut Value) -> Option<String> {
+    let rows = messages.as_array_mut()?;
+    let last = rows.last_mut()?;
+    if last.get("role").and_then(Value::as_str) != Some("assistant") {
+        return None;
+    }
+    let Value::String(text) = last.get_mut("content")? else {
+        return None;
+    };
+    let text = std::mem::take(text);
+    rows.pop();
+    (!text.is_empty()).then_some(text)
 }
 
 /// The template emits the same spelling that a code sample can quote.
@@ -910,10 +971,9 @@ fn image_slot_mask(
     image_count: usize,
     check_truncation: bool,
 ) -> Result<Option<Vec<bool>>, String> {
-    const PAD: &str = "<|image_pad|>";
     const IMAGE: &str = "<|vision_start|><|image_pad|><|vision_end|>";
     const AMBIGUOUS: &str = "cannot associate rendered image placeholders with image parts";
-    if image_count == 0 || (!check_truncation && prompt.matches(PAD).count() <= image_count) {
+    if image_count == 0 || (!check_truncation && prompt.matches(IMAGE_PAD).count() <= image_count) {
         return Ok(None);
     }
 
@@ -970,11 +1030,11 @@ fn image_slot_mask(
         } else {
             before.strip_suffix(IMAGE).ok_or(AMBIGUOUS)?
         };
-        slots.extend(text.matches(PAD).map(|_| false));
+        slots.extend(text.matches(IMAGE_PAD).map(|_| false));
         slots.push(true);
         rest = after;
     }
-    slots.extend(rest.matches(PAD).map(|_| false));
+    slots.extend(rest.matches(IMAGE_PAD).map(|_| false));
     if slots.iter().filter(|&&real| real).count() != image_count {
         return Err(AMBIGUOUS.into());
     }
@@ -1742,7 +1802,7 @@ pub(in crate::api_server) async fn unary_chat(
     created: u32,
     want_logprobs: bool,
     parser: Option<String>,
-    reasoning_parser: Option<String>,
+    reasoning_parser: impl Into<ReasoningMode>,
     tools: Option<Vec<ToolDefinition>>,
     parallel_tool_calls: bool,
     service_tier: Option<ChatServiceTier>,
@@ -1759,6 +1819,7 @@ pub(in crate::api_server) async fn unary_chat(
     return_token_ids: bool,
     prompt_token_ids: Vec<Arc<OnceLock<Vec<i32>>>>,
 ) -> Response {
+    let reasoning_parser = reasoning_parser.into();
     let mut choices = Vec::with_capacity(submitted.len());
     // `ChatChoice` (Dynamo) has no token-id fields, so the requested arrays ride
     // on the serialized choices — see the merge after `to_value`.
@@ -1799,8 +1860,7 @@ pub(in crate::api_server) async fn unary_chat(
         // Split reasoning markers out of the content first (Python splits
         // before tool-call parsing too), then parse tool calls on the clean
         // normal text.
-        let (reasoning_text, text) =
-            split_reasoning_unary(reasoning_parser.as_deref(), &output.text, &output.token_ids);
+        let (reasoning_text, text) = reasoning_parser.split_unary(&output.text, &output.token_ids);
         let (content, tool_calls) = parse_chat_tool_calls(
             text,
             parser.as_deref(),
@@ -1967,7 +2027,7 @@ pub(in crate::api_server) fn chat_event_stream(
     // asked for (`_generate_stream_content`).
     continuous_usage: bool,
     parser: Option<String>,
-    reasoning_parser: Option<String>,
+    reasoning_parser: impl Into<ReasoningMode>,
     tools: Option<Vec<ToolDefinition>>,
     tool_choice: Option<ChatCompletionToolChoiceOption>,
     uses_tool_call_structural_tag: bool,
@@ -1982,6 +2042,7 @@ pub(in crate::api_server) fn chat_event_stream(
     report_prompt_cache: bool,
 ) -> impl futures::Stream<Item = String> {
     let count = submitted.len();
+    let reasoning_parser = reasoning_parser.into();
     let raw = async_stream::stream! {
         let count = submitted.len();
         let mut rids = Vec::with_capacity(count);
@@ -2008,10 +2069,10 @@ pub(in crate::api_server) fn chat_event_stream(
         let canonical = submitted.iter().map(|(index, ..)| *index).min().unwrap_or(0);
         // One stateful reasoning splitter per choice (Python keeps a
         // `reasoning_parser_dict` per index).
-        let mut reasoning_splitters: Vec<ReasoningStreamSplitter> =
-            if reasoning_parser.is_some() {
+        let mut reasoning_splitters: Vec<_> =
+            if reasoning_parser.enabled() {
                 (0..count)
-                    .map(|_| ReasoningStreamSplitter::new(reasoning_parser.as_deref()))
+                    .map(|_| reasoning_parser.splitter())
                     .collect()
             } else {
                 vec![]
@@ -2435,7 +2496,7 @@ pub(in crate::api_server) fn reasoning_for_prompt(
     prompt: &str,
 ) -> (Option<String>, bool) {
     match name {
-        Some("qwen3") if prompt.trim_end().ends_with("\x3cthink\x3e") => {
+        Some("qwen3") if prompt.trim_end().ends_with(THINK_OPEN) => {
             // Internal selector (see `reasoning::QWEN3_PROMPT_OPENED`): the
             // forced R1 fallback would swallow a genuine tool envelope that
             // arrives without a reasoning close.
@@ -2443,6 +2504,25 @@ pub(in crate::api_server) fn reasoning_for_prompt(
         }
         _ => (name.map(str::to_owned), false),
     }
+}
+
+fn reasoning_for_chat_continuation(
+    name: Option<&str>,
+    prompt: &str,
+    assistant_prefix: Option<&str>,
+) -> (ReasoningMode, bool) {
+    if let (Some("qwen3"), Some(prefix)) = (name, assistant_prefix) {
+        // Python initializes the detector from previous assistant content.
+        // An explicit close wins even if the template already opened reasoning.
+        if prefix.contains(THINK_CLOSE) {
+            return (name.map(str::to_owned).into(), false);
+        }
+        if prefix.contains(THINK_OPEN) || prompt.trim_end().ends_with(THINK_OPEN) {
+            return (ReasoningMode::continued_qwen3(prefix), true);
+        }
+    }
+    let (parser, required) = reasoning_for_prompt(name, prompt);
+    (parser.into(), required)
 }
 
 #[cfg(test)]
@@ -3430,6 +3510,168 @@ mod tests {
             tokenizer: None,
             response_activity: Default::default(),
         })
+    }
+
+    #[tokio::test]
+    async fn chat_final_message_continuation_reaches_the_tokenizer_for_every_choice() {
+        use crate::runtime::Runnable;
+        use crate::tokenizer_manager::tokenizer::{TextTokenizer, TokenizerWorker};
+        use crate::utils::fsm::RequestState;
+
+        struct NewlineTokenizer;
+
+        impl TextTokenizer for NewlineTokenizer {
+            fn encode(&self, text: &str) -> Result<Vec<i32>, Error> {
+                match text {
+                    "\nHello" => Ok(vec![198, 9419]),
+                    "short stop" => Ok(vec![20, 21]),
+                    _ if text.ends_with("\n\nHello") => Ok(vec![271, 9419]),
+                    _ => panic!("unexpected raw tokenization input: {text:?}"),
+                }
+            }
+
+            fn encode_rendered(&self, text: &str) -> Option<Result<Vec<i32>, Error>> {
+                assert!(text.ends_with(&format!("{}\n", super::THINK_OPEN)));
+                Some(Ok(vec![198]))
+            }
+        }
+
+        let (senders, mock) = mock_scheduler();
+        let state = Arc::new(AppState {
+            senders,
+            response_buf: 8,
+            server_args: Arc::new(ServerArgs {
+                served_model_name: "model".into(),
+                reasoning_parser: Some("qwen3".into()),
+                ..Default::default()
+            }),
+            chat_formatter: Some(vision_formatter()),
+            tokenizer: None,
+            response_activity: Default::default(),
+        });
+        let body = json!({
+            "model": "model", "n": 2, "continue_final_message": true,
+            "return_prompt_token_ids": true, "stop": "short stop",
+            "messages": [
+                {"role": "user", "content": "Finish the reply."},
+                {"role": "assistant", "content": "\nHello"}
+            ]
+        });
+        let task = tokio::spawn(post_json(
+            routes().with_state(state),
+            "/v1/chat/completions",
+            body,
+        ));
+        let (req_tx, req_rx) = flume::unbounded();
+        let (tm_tx, tm_rx) = flume::unbounded();
+        for _ in 0..2 {
+            let TmEvent::Intake(mut req) =
+                tokio::time::timeout(RECV_TIMEOUT, mock.intake.recv_async())
+                    .await
+                    .unwrap()
+                    .unwrap()
+            else {
+                panic!("expected an intake request")
+            };
+            let RequestKind::Generate(g) = &req.kind else {
+                panic!("expected generate")
+            };
+            assert_eq!(g.assistant_prefix.as_deref(), Some("\nHello"));
+            assert!(g.require_reasoning);
+            assert!(g.prompt_token_ids.is_some());
+            req.state = RequestState::Tokenizing;
+            req_tx.send(req).unwrap();
+        }
+        drop(req_tx);
+        TokenizerWorker::new(req_rx, tm_tx, Arc::new(NewlineTokenizer)).run();
+        for _ in 0..2 {
+            let TmEvent::Tokenized(req) = tm_rx.try_recv().unwrap() else {
+                panic!("expected tokenized request")
+            };
+            let RequestKind::Generate(g) = req.kind else {
+                panic!("expected generate")
+            };
+            assert_eq!(g.input_ids.unwrap(), [198, 198, 9419]);
+            assert_eq!(g.sampling_params.stop_str_max_len, 2);
+        }
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn chat_final_message_continuation_keeps_prefix_image_pad_literal() {
+        let marker = vision_placeholder();
+        let prefix = format!("\nThe marker is {marker}");
+        let mut g = submit_image_chat(json!({
+            "model": "model", "continue_final_message": true,
+            "messages": [
+                {"role": "user", "content": [
+                    {"type": "image_url", "image_url": {"url": PNG_1X1}}
+                ]},
+                {"role": "assistant", "content": prefix}
+            ]
+        }))
+        .await;
+        let work = g.take_mm_work();
+        assert!(work.text.unwrap().ends_with(&prefix));
+        assert_eq!(work.image_slots.unwrap(), [true, false]);
+        assert_eq!(work.image_data.unwrap().as_array().unwrap().len(), 1);
+        assert!(work.input_ids.is_none());
+    }
+
+    #[test]
+    fn chat_final_message_continuation_uses_the_assistant_reasoning_state() {
+        let open_prompt = format!("assistant\n{}\n", super::THINK_OPEN);
+        let closed_prefix = format!("Done thinking{}\n\nAnswer", super::THINK_CLOSE);
+        let (parser, required) = super::reasoning_for_chat_continuation(
+            Some("qwen3"),
+            &open_prompt,
+            Some(&closed_prefix),
+        );
+        assert!(!required);
+        assert_eq!(
+            parser.split_unary("continued", &[]),
+            (String::new(), "continued".into())
+        );
+        let mut splitter = parser.splitter();
+        assert_eq!(
+            splitter.split("continued", &[]),
+            (String::new(), "continued".into())
+        );
+
+        let open_prefix = format!("{}still thinking", super::THINK_OPEN);
+        let (parser, required) = super::reasoning_for_chat_continuation(
+            Some("qwen3"),
+            "closed stub",
+            Some(&open_prefix),
+        );
+        assert!(required);
+        assert_eq!(
+            parser.split_unary("continued", &[]),
+            ("continued".into(), String::new())
+        );
+    }
+
+    #[test]
+    fn chat_final_message_continuation_preserves_an_open_code_span() {
+        let prefix = format!("{}Discuss `", super::THINK_OPEN);
+        let (parser, required) =
+            super::reasoning_for_chat_continuation(Some("qwen3"), "stub", Some(&prefix));
+        assert!(required);
+        let call = "\x3ctool_call\x3e\x3cfunction=ping\x3e\x3c/function\x3e\x3c/tool_call\x3e";
+        let reasoning = format!("{call}` literally.");
+        assert_eq!(
+            parser.split_unary(&reasoning, &[]),
+            (reasoning, String::new())
+        );
+
+        let mut stream = parser.splitter();
+        assert_eq!(stream.split(call, &[]), (call.into(), String::new()));
+        let end = format!("` literally.{}Answer.", super::THINK_CLOSE);
+        assert_eq!(
+            stream.split(&end, &[]),
+            ("` literally.".into(), "Answer.".into())
+        );
+        assert_eq!(stream.finish(), (String::new(), String::new()));
     }
 
     /// Every choice one chat body submits, in submission order. Nothing answers

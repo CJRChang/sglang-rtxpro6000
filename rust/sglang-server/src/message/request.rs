@@ -401,6 +401,7 @@ impl GenerateBody {
             )| GenerateRequest {
                 rid,
                 text,
+                assistant_prefix: None,
                 input_ids,
                 // Native `/generate` has no prompt-id echo; only the chat route
                 // hands out a cell.
@@ -627,6 +628,9 @@ pub struct GenerateRequest {
     /// detok sink, which is now unrepresentable.
     pub rid: Rid,
     pub text: Option<String>,
+    /// Chat continuation text, encoded separately from the rendered prompt
+    /// by the tokenizer worker. The scheduler receives only the combined IDs.
+    pub assistant_prefix: Option<String>,
     /// Client-supplied token ids, or filled by the Tokenizer stage.
     pub input_ids: Option<TokenIds>,
     /// Chat's opt-in holder for this request's FINAL prompt token ids — the

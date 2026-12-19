@@ -15,6 +15,42 @@ use dynamo_parsers::reasoning::{
     ReasoningParser as _, ReasoningParserType, ReasoningParserWrapper,
 };
 
+/// A parser selection with the quote state of a continued Qwen3 reasoning
+/// span. The prefix itself belongs to prompt preparation, never the output.
+pub(in crate::api_server) struct ReasoningMode {
+    name: Option<String>,
+    initial_quotes: QuoteTracker,
+}
+
+impl From<Option<String>> for ReasoningMode {
+    fn from(name: Option<String>) -> Self {
+        Self {
+            name,
+            initial_quotes: QuoteTracker::default(),
+        }
+    }
+}
+
+impl ReasoningMode {
+    pub(super) fn continued_qwen3(prefix: &str) -> Self {
+        let mut mode = Self::from(Some(QWEN3_PROMPT_OPENED.to_owned()));
+        mode.initial_quotes.consume(prefix);
+        mode
+    }
+
+    pub(super) fn enabled(&self) -> bool {
+        self.name.is_some()
+    }
+
+    pub(super) fn splitter(&self) -> ReasoningStreamSplitter {
+        ReasoningStreamSplitter::with_quotes(self.name.as_deref(), self.initial_quotes.clone())
+    }
+
+    pub(super) fn split_unary(&self, text: &str, token_ids: &[i32]) -> (String, String) {
+        split_unary(self.name.as_deref(), &self.initial_quotes, text, token_ids)
+    }
+}
+
 /// Build the parser the Python `--reasoning-parser` name selects.
 ///
 /// The names come from Python's `ReasoningParser.DetectorMap`, which differs
@@ -48,12 +84,21 @@ pub(super) fn split_reasoning_unary(
     text: &str,
     token_ids: &[i32],
 ) -> (String, String) {
+    split_unary(name, &QuoteTracker::default(), text, token_ids)
+}
+
+fn split_unary(
+    name: Option<&str>,
+    quotes: &QuoteTracker,
+    text: &str,
+    token_ids: &[i32],
+) -> (String, String) {
     let Some(name) = name else {
         return (String::new(), text.to_owned());
     };
     if name == QWEN3_PROMPT_OPENED {
         // Same incremental state machine as streaming, fed in one frame.
-        let mut opened = Qwen3PromptOpened::new();
+        let mut opened = Qwen3PromptOpened::with_quotes(quotes.clone());
         let (mut reasoning, mut normal) = opened.push(text);
         let (tail_reasoning, tail_normal) = opened.finish();
         reasoning.push_str(&tail_reasoning);
@@ -85,12 +130,17 @@ pub(super) struct ReasoningStreamSplitter {
 }
 
 impl ReasoningStreamSplitter {
-    pub(super) fn new(name: Option<&str>) -> Self {
+    #[cfg(test)]
+    fn new(name: Option<&str>) -> Self {
+        Self::with_quotes(name, QuoteTracker::default())
+    }
+
+    fn with_quotes(name: Option<&str>, quotes: QuoteTracker) -> Self {
         Self {
             name: name.map(str::to_owned),
             parser: None,
             opened: if name == Some(QWEN3_PROMPT_OPENED) {
-                Some(Qwen3PromptOpened::new())
+                Some(Qwen3PromptOpened::with_quotes(quotes))
             } else {
                 None
             },
@@ -136,8 +186,8 @@ impl ReasoningStreamSplitter {
 /// existing named parsers and this module's public behavior are unchanged.
 pub(super) const QWEN3_PROMPT_OPENED: &str = "qwen3-prompt-opened";
 
-const THINK_OPEN: &str = "\x3cthink\x3e";
-const THINK_CLOSE: &str = "\x3c/think\x3e";
+pub(super) const THINK_OPEN: &str = "\x3cthink\x3e";
+pub(super) const THINK_CLOSE: &str = "\x3c/think\x3e";
 const TOOL_CALL_OPEN: &str = "\x3ctool_call\x3e";
 const FUNCTION_HEADER: &str = "\x3cfunction=";
 
@@ -162,11 +212,16 @@ pub(super) struct Qwen3PromptOpened {
 }
 
 impl Qwen3PromptOpened {
-    pub(super) fn new() -> Self {
+    #[cfg(test)]
+    fn new() -> Self {
+        Self::with_quotes(QuoteTracker::default())
+    }
+
+    fn with_quotes(quotes: QuoteTracker) -> Self {
         Self {
             buffer: String::new(),
             in_reasoning: true,
-            quotes: QuoteTracker::default(),
+            quotes,
             opener_swallowed: false,
         }
     }
