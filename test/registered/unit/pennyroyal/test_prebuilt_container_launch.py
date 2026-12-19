@@ -1339,8 +1339,14 @@ def test_frspec_launch_paths_select_the_tp_aware_execution_stack(tmp_path):
                 tp,
                 server_env,
             )
-            for report_flag in ("--enable-strict-thinking", "--enable-cache-report"):
-                assert (report_flag in argv) == single_device, (label, tp, report_flag)
+            # Strict thinking is the shipped launch's own choice, at every
+            # topology and width; the cache report rides the eligible
+            # single-device selection alone.
+            assert "--enable-strict-thinking" in argv, (label, tp)
+            assert ("--enable-cache-report" in argv) == single_device, (
+                label,
+                tp,
+            )
 
     # An operator opt-out on one lever is carried verbatim and never re-defaulted,
     # while the untouched levers still take the qualified TP1 value; the same is
@@ -1393,7 +1399,9 @@ def test_frspec_launch_paths_select_the_tp_aware_execution_stack(tmp_path):
             tmp_path, startup, env=qualified_env(tmp_path, **preset), **kwargs
         )
         assert result.returncode == 0, (label, result.stderr)
-        assert "--enable-strict-thinking" not in argv, label
+        # The width and runner opt-outs take the cache report back off; the
+        # shipped launch keeps strict thinking on at every policy and runner.
+        assert "--enable-strict-thinking" in argv, label
         assert "--enable-cache-report" not in argv, label
         assert {name: server_env[name] for name in tested_group} == dict.fromkeys(
             tested_group, "__unset__"
