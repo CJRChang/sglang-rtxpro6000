@@ -108,9 +108,8 @@ On 3.0.2, a user [reported different next-token log probabilities](https://githu
 when repeating the same long prompt. The 3.2 replay did not isolate the cause.
 
 Chat can distinguish a [quoted vision marker](https://github.com/jpezzulli/pennyroyal/pull/280)
-from an attached image. [Issue #247](https://github.com/jpezzulli/pennyroyal/issues/247)
-asks a separate question about literal reasoning delimiters such as `</think>`
-in input text. Strict thinking filters tool-call markers in generated reasoning.
+from an attached image. Strict thinking filters tool-call markers in generated
+reasoning. It leaves quoted text in prompts unchanged.
 
 ### 3.1.4 compatibility scope
 
