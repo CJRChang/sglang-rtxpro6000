@@ -2,9 +2,10 @@
   "schema": "release-notes/3.3",
   "version": "3.3.0",
   "status": {
-    "is_draft": true,
-    "published": false,
-    "publication_approved": false,
+    "is_draft": false,
+    "published": true,
+    "publication_approved": true,
+    "published_date": "2026-12-19",
     "release_url": "https://github.com/jpezzulli/pennyroyal/releases/tag/pennyroyal-v3.3.0"
   },
   "source": {
@@ -36,7 +37,8 @@
       "distribution": "flashinfer_python[cu13]==0.7.5.post1",
       "sm120_aot_module": "flashinfer/data/aot/fused_moe_120/fused_moe_120.so",
       "sm120_aot_sha256": "5561e4cccf43bfc9a7ec40940b089beeeefbb769509603b9622f2c307e0904de"
-    }
+    },
+    "integrated_runtime_commit": "5efd61fb898bdca8e415824cd0b76ea5b655e85b"
   },
   "changes": [
     "Ship only next with native NEXTN and FR-Spec. Enable strict thinking across GPU counts, policies and scale choices.",
@@ -433,6 +435,12 @@
         "init": true,
         "stop_timeout_s": 120,
         "stop_elapsed_s": 13
+      },
+      "release_tag": "ghcr.io/jpezzulli/sglang-rtxpro6000:v3.3.0",
+      "promotion": {
+        "workflow": "https://github.com/jpezzulli/pennyroyal/actions/runs/50516457146",
+        "rebuilt": false,
+        "verified_index_digest": "sha256:0370ea985db615847e4c16eefe58a310435bb4fc26d0fa977d14c46f37b221e4"
       }
     }
   },
@@ -541,7 +549,7 @@
       "number": 264,
       "url": "https://github.com/jpezzulli/pennyroyal/pull/264",
       "change": "Route inline Flash-Next Chat images to Rust multimodal workers",
-      "disposition": "open"
+      "disposition": "merged"
     },
     {
       "number": 265,
@@ -649,7 +657,7 @@
       "number": 282,
       "url": "https://github.com/jpezzulli/pennyroyal/pull/282",
       "change": "Select the Rust server and unified cache in Flash-Next recipes",
-      "disposition": "open"
+      "disposition": "merged"
     },
     {
       "number": 283,
@@ -769,19 +777,19 @@
       "number": 302,
       "url": "https://github.com/jpezzulli/pennyroyal/pull/302",
       "change": "Set the Penny Royal version and launchers to 3.3.0",
-      "disposition": "open"
+      "disposition": "merged"
     },
     {
       "number": 303,
       "url": "https://github.com/jpezzulli/pennyroyal/pull/303",
       "change": "Enable strict thinking on every Flash-Next FR-Spec launch",
-      "disposition": "open"
+      "disposition": "merged"
     },
     {
       "number": 304,
       "url": "https://github.com/jpezzulli/pennyroyal/pull/304",
       "change": "Ship one Flash-Next profile across native, Docker and guided setup",
-      "disposition": "open"
+      "disposition": "merged"
     }
   ],
   "release_checks": {
