@@ -20,6 +20,8 @@ Run long conversations, coding agents, and tool-heavy workflows on one NVIDIA RT
 
 [Build and launch](#build-and-launch) · [Performance](#performance) · [Qualification](#qualification) · [Backends](BACKENDS.md) · [Documentation](#documentation)
 
+**We don’t recommend using 3.3.0.** [Penny Royal 3.3.1](RELEASE_NOTES_3.3.1.md) fixes failed Codex conversations, Claude Code tool results and images, and Chat Completions settings that 3.3.0 ignored. We tested with Codex, Claude Code, Open WebUI and Pi. To upgrade from 3.3.0, [rebuild the Rust HTTP server](BUILD.md#update-an-existing-install) or [update the container](docker/pennyroyal/README.md#start-and-verify).
+
 ## What's new in 3.3
 
 - **Rust serving and cache management.** Chat Completions, Responses and Anthropic Messages now run through an embedded Rust server. When an agent sends its history back after a tool call, Penny can reuse token IDs and cached model state.
@@ -29,22 +31,23 @@ Run long conversations, coding agents, and tool-heavy workflows on one NVIDIA RT
 
 **3.3 is probably the last feature release for Qwen3.8 Flash-Next.** We’re down to [shaving a few microseconds off individual kernels](RELEASE_NOTES_3.3.md#where-flash-next-goes-from-here). I’ll keep maintaining Flash-Next and fixing bugs while we evaluate **NanoChonk 95B**.
 
-[3.3 release notes and upgrade steps](RELEASE_NOTES_3.3.md) · [3.2.2 notes](RELEASE_NOTES_3.2.2.md) · [All releases](https://github.com/jpezzulli/pennyroyal/releases)
+[3.3.1 update instructions](RELEASE_NOTES_3.3.1.md#update) · [3.3 release notes](RELEASE_NOTES_3.3.md) · [3.2.2 notes](RELEASE_NOTES_3.2.2.md) · [All releases](https://github.com/jpezzulli/pennyroyal/releases)
 
 <a id="performance-and-qualification"></a>
 <a id="performance-and-testing"></a>
 
 ## Performance
 
-We measured native generation on December 18 using one RTX PRO 6000, Flash-Next with FR-Spec, packed expert scales, FP8 KV and xhigh reasoning. The final candidate used seven request slots, 36 Mamba slots and 48 GB HiCache.
+We measured 3.3.1 on December 19 using one RTX PRO 6000, Flash-Next with FR-Spec, packed expert scales, FP8 KV, fixed W4 and xhigh reasoning. The native server used seven request slots, 36 device Mamba slots and 48 GB HiCache.
 
 | Active requests | Native mean tok/s | Sampled peak tok/s | Complete decode intervals |
 |---|---:|---:|---:|
-| One | 218.48 | 351.03 | 281 |
-| Four, aggregate | 556.28 | 683.20 | 179 |
-| Seven, aggregate | 744.64 | 1,092.70 | 144 |
+| One | 224.64 | 343.29 | 210 |
+| Four, aggregate | 564.41 | 799.19 | 179 |
+| Six, aggregate | 691.83 | 820.95 | 135 |
+| Seven, aggregate | 750.20 | 1,051.54 | 152 |
 
-The means weight each complete interval by its duration. Concurrent rates count only intervals with every request generating. [Full results, including the earlier six-request run](RESULTS.md#penny-royal-33)
+All 18 requests finished normally. The means weight each complete interval by its duration. Concurrent rates count only intervals with every request generating. [3.3.1 measurements](RESULTS.md#penny-royal-331) · [3.3.0 results](RESULTS.md#penny-royal-33)
 
 For real application workloads, our [December 3 runs on 3.2.0](RESULTS.md#decode-rates-native-nextn-mtp-tp1) averaged **264.99 tok/s** over 25 Pi coding turns and **231.78 tok/s** while Open WebUI built a ten-slide presentation. Those rates include reasoning and exclude prefill and time spent running tools.
 
@@ -54,14 +57,9 @@ For real application workloads, our [December 3 runs on 3.2.0](RESULTS.md#decode
 
 ## Qualification
 
-On the final native candidate, both prompts ran with warm kernels and zero prefix hits.
+On 3.3.1 we sent **493,837 tokens and four images** in a single request. Penny recovered all three keys and all four slide titles in order. The two cold runs took 36.13 and 37.26 seconds to first token. Replaying the request reused 493,824 tokens and took 5.15 seconds to first token. [Client and image tests](RESULTS.md#penny-royal-331)
 
-| Prompt | Prefill tok/s | Time to first token | Result |
-|---|---:|---:|---|
-| 63,906 tokens | 16,176 | 4.07 s | Returned `READY` |
-| 489,921 tokens | 14,919 | 34.55 s | Recovered all three keys |
-
-Three long conversations with five images totaled **1.43 million input tokens**. Penny recovered all nine keys and five slide titles on both passes. The second pass reused 1,433,792 tokens from GPU memory.
+On 3.3.0, three long conversations with five images totaled **1.43 million input tokens**. Penny recovered all nine keys and five slide titles on both passes. The second pass reused 1,433,792 tokens from GPU memory.
 
 The full 3.3 suite also covered reasoning, tools, vision, agent workflows and cache recovery from RAM and NVMe. [Results and exceptions by revision](RESULTS.md#qualification-by-revision) · [Earlier two-GPU field reports](COMMUNITY-RESULTS.md#flash-next-on-two-gpus)
 
@@ -82,7 +80,7 @@ The full 3.3 suite also covered reasoning, tools, vision, agent workflows and ca
 
 Penny Royal 3.3 supports **Qwen3.8 Flash-Next checkpoints in NVIDIA’s ModelOpt NVFP4 format** and uses the model’s native NEXTN prediction head. Support covers checkpoint files as distributed, with their original shard layout. User-repacked checkpoints are unsupported. The only launch profile is `next`. FR-Spec narrows the draft head to 65,536 tokens. The model still verifies proposals against its full vocabulary. The qualification used [our OrcaRouter ModelOpt NVFP4 conversion](https://huggingface.co/jpezzulli/OrcaRouter-Qwen3.8-Flash-Next-Uncensored-ModelOpt-NVFP4). The native recipe also documents the [RadixArk checkpoint](BUILD.md#reference-and-measured-checkpoints).
 
-On one or two GPUs, strict thinking filters tool-call markers while the model reasons. For images, send inline PNG or JPEG data in a user message. Rust processes images on the CPU. Its [image preprocessing cache](CONFIGURATION.md#shared-image-preprocessing-cache) is off by default.
+On one or two GPUs, strict thinking filters tool-call markers while the model reasons. Send PNG or JPEG images inline or by [HTTP or HTTPS URL](CONFIGURATION.md#image-urls). Rust processes images on the CPU. Its [image preprocessing cache](CONFIGURATION.md#shared-image-preprocessing-cache) is off by default.
 
 On one GPU, the default FR-Spec setup uses medium reasoning, seven request slots, 36 Mamba state slots and fixed W4. Penny sizes the shared GPU KV pool automatically. Explicit settings carry over. To use the new defaults, clear any saved overrides for `MAX_RUNNING_REQUESTS`, `MAX_MAMBA_CACHE_SIZE` and `PENNY_MTP_POLICY`. [Measured capacity and settings](RESULTS.md#penny-royal-33)
 
@@ -159,7 +157,7 @@ over what was actually worth keeping.
 | Understand the FP8 and SSD options | [Online FP8](FP8.md) · [NVMe PLE](NVME-PLE.md) |
 | See measurements | [Results and history](RESULTS.md) · [Community reports](COMMUNITY-RESULTS.md) |
 | Read the implementation details | [Backends](BACKENDS.md) · [Memory and persistence](MEMORY-AND-PERSISTENCE.md) |
-| Check changes and source lineage | [3.3 notes](RELEASE_NOTES_3.3.md) · [Release record](release-3.3.json) · [History](CHANGES.md) · [Provenance](PROVENANCE.md) |
+| Check changes and source lineage | [3.3.1 notes](RELEASE_NOTES_3.3.1.md) · [Release record](release-3.3.1.json) · [History](CHANGES.md) · [Provenance](PROVENANCE.md) |
 | Check known issues | [Limitations](LIMITATIONS.md) · [Open issues](https://github.com/jpezzulli/pennyroyal/issues) |
 | Use an AI assistant for setup | [llms.txt](llms.txt) |
 

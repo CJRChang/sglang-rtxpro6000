@@ -49,7 +49,7 @@ saved configuration with `./run-penny --config /path/to/file.env --show-config`.
 ./configure-penny --container
 ```
 
-The default is `ghcr.io/jpezzulli/sglang-rtxpro6000:v3.3.0`. To pin a specific build, enter its full [image reference](docker/pennyroyal/README.md#start-and-verify) under **Advanced** (`PENNYROYAL_IMAGE`).
+The default is `ghcr.io/jpezzulli/sglang-rtxpro6000:v3.3.1`. To pin a specific build, enter its full [image reference](docker/pennyroyal/README.md#start-and-verify) under **Advanced** (`PENNYROYAL_IMAGE`).
 
 Saving creates a **new timestamped folder** containing the host `run.sh`,
 startup/configuration files, and the saved settings. Use the printed command
@@ -96,7 +96,7 @@ and all [width policies](CONFIGURATION.md#speculation-width-policy).
 - [Grafana Live](configs/pennyroyal/GRAFANA-LIVE.md) is optional. In
   Advanced, enter the push URL and the path to the token file. Enter
   `none` for the destination to clear a saved pair.
-- The Rust chat server accepts [inline PNG and JPEG images](LIMITATIONS.md#images-in-chat).
+- The Rust chat server accepts [inline and remote images](CONFIGURATION.md#image-urls).
   The Python preprocessing options do not control the Rust image cache.
 
 See the [configuration reference](CONFIGURATION.md) for setting names,

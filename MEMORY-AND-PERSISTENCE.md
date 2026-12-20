@@ -14,7 +14,7 @@ off NIXL leaves the embedding table, startup caches and RAM tier in place.
 ## Planning a single-GPU installation
 
 These are the defaults for `next`, the Flash-Next ModelOpt NVFP4 recipe with
-native NEXTN and FR-Spec, in Penny Royal 3.3.0. The conversation cache runs on
+native NEXTN and FR-Spec, in Penny Royal 3.3.1. The conversation cache runs on
 the Rust cache tree; a buffer-only host tier is not supported there and stops
 startup before any pool is mounted.
 

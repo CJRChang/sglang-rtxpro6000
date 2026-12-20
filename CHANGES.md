@@ -1,5 +1,11 @@
 # Penny Royal release history
 
+## 3.3.1 — Client compatibility
+
+Restores Codex history replay, Claude Code thinking and tool handling, and image input across all three APIs. Chat Completions again honors sampling, stop and reasoning controls and keeps separate cache keys isolated. We tested the native server with Codex, Claude Code, Open WebUI and Pi.
+
+[Update instructions](RELEASE_NOTES_3.3.1.md#update) · [Release record](release-3.3.1.json)
+
 ## 3.3 — Rust serving and 1.51 million GPU cache tokens on one card
 
 The only launch profile is `next`, with native NEXTN, FR-Spec and strict

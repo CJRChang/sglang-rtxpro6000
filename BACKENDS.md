@@ -40,12 +40,10 @@ image; a launch missing one stops at startup instead of compiling. Optional
 [Grafana Live](configs/pennyroyal/GRAFANA-LIVE.md) publishing is off by
 default. The GPU backends below are unchanged by this.
 
-On the Rust chat path, images must arrive as inline data URLs in user
-messages; video, audio, file and remote URL parts are rejected and nothing is
-fetched. Preprocessing runs inside the Rust worker, whose preprocessing cache
-is off by default. The Python media-device and preprocessing-cache settings
-are Python-side choices: they neither move native preprocessing to another
-GPU nor enable that cache.
+The Rust server accepts inline images and [HTTP or HTTPS image URLs](CONFIGURATION.md#image-urls).
+It downloads remote images before sending them to the CPU workers. Requests
+with multiple choices share the download. The Rust preprocessing cache is
+off by default. Python media-device and cache settings do not control it.
 
 ## Attention and speculative verification
 
@@ -111,7 +109,7 @@ the configurator does not offer it, and no measurement here covers it.
 These single-GPU FR-Spec runs used different settings.
 [December 18 results](RESULTS.md#penny-royal-33) · [December 11 results](RESULTS.md#penny-royal-322) · [December 3 results](RESULTS.md#penny-royal-32-december-3-2026)
 
-| Setting | Public default in 3.3.0 | December 11, 3.2.2 | December 3, 3.2.0 |
+| Setting | Public default in 3.3.1 | December 11, 3.2.2 | December 3, 3.2.0 |
 |---|---|---|---|
 | Expert scales | Packed | Packed | Model’s default scales |
 | Width policy | Fixed W4 | Adaptive | Adaptive |

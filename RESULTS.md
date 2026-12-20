@@ -7,6 +7,46 @@ keeps credited external field reports separate from our measurements, including
 week-long agentic use, Max-Q, both model profiles and multi-GPU deployments.
 The older H3PO raw table remains at its existing link.
 
+## Penny Royal 3.3.1
+
+On December 19, 2026, we ran [`332aa244c55`](https://github.com/jpezzulli/pennyroyal/commit/332aa244c55cc3bd11829b664323d7673b53c2bd) on one 96 GB RTX PRO 6000 Blackwell with OrcaRouter Qwen3.8 Flash-Next ModelOpt NVFP4. The native FR-Spec recipe used packed expert scales, FP8 KV, fixed W4, seven request slots, 36 device Mamba slots and a 0.97 static memory fraction. We used xhigh reasoning, 48 GB HiCache and NIXL off. Automatic sizing gave us **1,513,408 GPU KV tokens**.
+
+### Generation on 3.3.1
+
+| Requests generating | Native mean tok/s | Sampled peak tok/s | Complete intervals |
+|---|---:|---:|---:|
+| 1 | 224.64 | 343.29 | 210 |
+| 4 | 564.41 | 799.19 | 179 |
+| 6 | 691.83 | 820.95 | 135 |
+| 7 | 750.20 | 1,051.54 | 152 |
+
+One non-greedy run at each concurrency. The six-request run used the first six prompts from the seven-request set. All 18 streams finished normally. We saw no out-of-memory errors, retractions or automatic restarts. The means weight complete native journal intervals by elapsed time. Concurrent rates are aggregate throughput while all requested slots were generating. [Method](#how-we-measure-current-penny-performance)
+
+### Long prompt with four images
+
+The same 493,837-token request combined an archive with four slides. Each pass recovered all three keys and all four titles in order, plus the card capacity and formats.
+
+| Pass | Cached tokens | Scheduler prefill | Prefill tok/s | Client time to first token |
+|---|---:|---:|---:|---:|
+| Cold 1 | 0 | 33.769 s | 14,624 | 36.129 s |
+| Cold 2 | 0 | 35.046 s | 14,091 | 37.264 s |
+| Replay | 493,824 | — | — | 5.152 s |
+
+### Client checks on 3.3.1
+
+| Client | What passed on the native server |
+|---|---|
+| Codex 0.179.0 | Streaming, follow-up, a real shell result, a 37-item history with page context, image attachments, image viewing and resume |
+| Claude Code 2.1.353 | Streaming, resume, thinking updates, Read results, deferred tools and image input accounting, including 896 cached tokens out of 946 |
+| Open WebUI 0.14.0 | Streaming, follow-up, typed tool arguments and result recall, user and tool images, literal fenced examples and invalid sampling rejection |
+| Pi through Penny Executor | A shell call read a fresh 12-character value and the final answer matched it exactly |
+
+The Chat cache check reused 1,472 tokens on repeat and zero after either key changed. A redirected image and the same inline image gave matching token counts in Chat, Responses, Messages and Messages token counting.
+
+In a separate test, the model supplied extra arguments for a tool that took none. The generated tokens already contained those arguments. We found no evidence of a parser regression in that case.
+
+These were focused compatibility and load checks on one GPU. See the [3.3 qualification by revision](#qualification-by-revision) for the full quality suite and earlier cache restoration tests. We did not rerun TP2 on hardware.
+
 ## Penny Royal 3.3
 
 On December 18, 2026, we tested OrcaRouter Qwen3.8 Flash-Next ModelOpt NVFP4 on one 96 GB RTX PRO 6000 Blackwell. The native FR-Spec recipe used packed expert scales, FP8 E4M3 for both KV pools, fixed W4, seven request slots, 36 device Mamba slots and a 0.97 static memory fraction. We ran at xhigh with 48 GB HiCache. The public recipe starts at medium reasoning and 32 GB HiCache.

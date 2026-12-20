@@ -45,10 +45,10 @@ is copied out of the image and no image rebuild is needed.
 
 ## Get the launch files
 
-Use the launch files from the same release as the image. These commands download the Penny Royal 3.3.0 launcher and configuration templates. [Release notes](../../RELEASE_NOTES_3.3.md) · [Release record](../../release-3.3.json)
+Use the launch files from the same release as the image. These commands download the Penny Royal 3.3.1 launcher and configuration templates. [Release notes](../../RELEASE_NOTES_3.3.1.md) · [Release record](../../release-3.3.1.json)
 
 ```bash
-RELEASE_REF='pennyroyal-v3.3.0'
+RELEASE_REF='pennyroyal-v3.3.1'
 BASE="https://raw.githubusercontent.com/jpezzulli/pennyroyal/$RELEASE_REF/docker/pennyroyal/launch"
 mkdir -p pennyroyal/config
 cd pennyroyal
@@ -120,30 +120,34 @@ The configurator writes the policy into the startup file. Compose reads
 `PENNY_MTP_POLICY` from its environment. Each policy uses a separate NIXL
 cache namespace. Changing policy leaves the previous cache on disk.
 
-For Chat Completions, send images as base64 PNG or JPEG data URLs in user
-messages. The Rust server rejects remote URLs, video, audio and file parts.
-Its image cache is off by default. The `PENNY_MM_PREPROCESS_CACHE_DIR` and
+Send PNG and JPEG images inline or by [HTTP or HTTPS URL](../../CONFIGURATION.md#image-urls).
+Remote images must be reachable from inside the container. The Rust
+image cache is off by default. The `PENNY_MM_PREPROCESS_CACHE_DIR` and
 `PENNY_MM_PREPROCESS_CACHE_SIZE_MB` settings apply to Python preprocessing
 and do not enable the Rust cache.
 
 ## Start and verify
 
-Start the 3.3.0 image from your launch folder. The default Flash-Next FR-Spec
+Start the 3.3.1 image from your launch folder. The default Flash-Next FR-Spec
 recipe needs only the target checkpoint.
 
 ```bash
-IMAGE='ghcr.io/jpezzulli/sglang-rtxpro6000:v3.3.0'
+IMAGE='ghcr.io/jpezzulli/sglang-rtxpro6000:v3.3.1'
 ./run.sh --image "$IMAGE"
 ```
 
 For Compose, set `PENNYROYAL_IMAGE` to the same reference.
-
-To pin the [image tested on the RTX PRO 6000](../../release-3.3.json),
-use this reference in place of the version tag.
+To pin the exact image we tested, use this reference in place of the tag.
 
 ```text
-ghcr.io/jpezzulli/sglang-rtxpro6000@sha256:0370ea985db615847e4c16eefe58a310435bb4fc26d0fa977d14c46f37b221e4
+ghcr.io/jpezzulli/sglang-rtxpro6000@sha256:316871ad94783da6d08129f1cb530c9f210a44beb14088d9661b07696fc0aec2
 ```
+
+**Upgrading from 3.3.0.** Keep your launch folder and mounted settings.
+Stop the old container and start the new image with the command above,
+preserving any extra flags you normally pass. Update saved image tags and
+digest pins as well. [Check the Responses endpoint](../../RUN.md#check-codex-compatibility)
+after the server starts.
 
 The script runs `docker run` in the foreground and shows the server logs.
 Docker pulls the image if needed. Wait for API readiness, then check it from
