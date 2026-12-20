@@ -130,6 +130,11 @@ def _server_args(ext, host: str, port: int):
         allow_auto_truncate=False,
         enable_return_hidden_states=False,
         enable_cache_report=False,
+        # The Rust downloader's policy: the same no-flag configuration as the
+        # Python path (any domain, the 64 MiB `--media-url-max-file-size-mb`
+        # default), so these tests exercise auth/metrics and not the policy.
+        allowed_media_domains=[],
+        media_url_max_file_size_mb=64,
         num_reserved_tokens=0,
         version="0.0.0",
         max_total_num_tokens=1024,

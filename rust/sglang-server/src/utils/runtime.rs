@@ -19,6 +19,7 @@ use std::thread::JoinHandle;
 
 use crate::message::config::RuntimeConfig;
 use crate::message::detok::DetokMsg;
+use crate::multi_modality::worker::ContextSlot;
 
 use super::threads::{join_all_with_timeout, plan_cores, spawn_pool};
 use crate::tokenizer_manager::channel::{
@@ -54,6 +55,7 @@ pub struct Runtime {
     /// MM results parked between a worker's `MmEncoded` and the scheduler drain
     /// (`Server.take_mm`).
     pub mm_sidecar: crate::multi_modality::sidecar::Sidecar,
+    mm_context: ContextSlot,
     /// Worker join handles, joined by `request_shutdown` / `Drop`.
     threads: Mutex<Vec<JoinHandle<()>>>,
     /// The single shutdown sender.
@@ -82,6 +84,9 @@ impl Runtime {
                 ctx.clone(),
             )
         });
+        // The worker handles own this context. Image counts can now borrow it
+        // even though the HTTP listener was started before the pool.
+        let _ = self.mm_context.set(Arc::downgrade(&ctx));
     }
 
     /// Stop the runtime and join every worker thread (with a bounded wait).
@@ -296,7 +301,9 @@ pub fn start(cfg: RuntimeConfig, scrape: Option<metrics::Provider>) -> Result<Ru
     }
 
     // --- API server (tokio, I/O bound) ---
+    let mm_context = ContextSlot::default();
     {
+        let mm_context = mm_context.clone();
         let cfg = cfg.clone();
         let api_cores = plan.as_ref().map(|p| p.api.clone());
         let senders = senders.clone();
@@ -334,6 +341,7 @@ pub fn start(cfg: RuntimeConfig, scrape: Option<metrics::Provider>) -> Result<Ru
                     cfg.rust_server_args.channel_cap,
                     cfg.server_args.clone(),
                     tokenizer,
+                    mm_context,
                     // Response heartbeat watched by `/health_generate`.
                     response_activity,
                     shutdown_rx,
@@ -354,6 +362,7 @@ pub fn start(cfg: RuntimeConfig, scrape: Option<metrics::Provider>) -> Result<Ru
         from_mm_worker_tx: tok_manager_tx,
         tokenizer: text_tokenizer,
         mm_sidecar,
+        mm_context,
         threads: Mutex::new(threads),
         shutdown_tx: Mutex::new(Some(shutdown_tx)),
     })

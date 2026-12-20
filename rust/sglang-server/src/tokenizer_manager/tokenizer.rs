@@ -237,6 +237,15 @@ impl Runnable for TokenizerWorker {
                 } else {
                     self.tokenizer.encode(text)
                 };
+                let encoded = encoded.and_then(|mut ids| {
+                    if let Some(prefix) = g.assistant_prefix.take() {
+                        // Keep the template's trailing whitespace and the prefix's
+                        // leading whitespace on opposite sides of the token boundary.
+                        let prefix_ids = self.tokenizer.encode(&prefix)?;
+                        ids.extend(strip_auto_specials(prefix_ids, &self.auto_specials));
+                    }
+                    Ok(ids)
+                });
                 match encoded {
                     Ok(ids) => {
                         g.input_ids = Some(ids);

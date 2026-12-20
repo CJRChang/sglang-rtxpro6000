@@ -1,12 +1,12 @@
 //! The worker pool: drain MM requests, run the `sglang-mm` pipeline, park
 //! the result buffers.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, Weak};
 
 use super::sidecar::{FeatureStore, MmSidecarEntry, Sidecar, park_features_in_shm};
 use crate::message::config::MmSpec;
 use crate::message::ids::Rid;
-use crate::message::request::MmRequest;
+use crate::message::request::{MmRequest, MmWorkItem};
 use crate::tokenizer_manager::tokenizer::TextTokenizer;
 use crate::tokenizer_manager::wiring::TmEvent;
 use crate::utils::runtime::Runnable;
@@ -44,6 +44,10 @@ fn parse_caller_hash(entry: &str) -> Option<u64> {
     }
     u64::from_str_radix(&hex[hex.len().saturating_sub(16)..], 16).ok()
 }
+
+/// The API starts before the model supplies its image processor. Each runtime
+/// publishes its own worker context here without keeping the pool alive.
+pub(crate) type ContextSlot = Arc<OnceLock<Weak<Context>>>;
 
 /// Shared state of the mm path, built once at `start_mm_workers`.
 pub struct Context {
@@ -91,30 +95,36 @@ impl Context {
             cache: cache_from_env(),
         })
     }
+
+    /// Counting and generation must use the same processor, cache, tokenizer
+    /// and image-slot mask. Only a generation packs and parks the features.
+    pub(crate) fn preprocess(
+        &self,
+        mut work: MmWorkItem,
+    ) -> Result<sglang_mm::driver::Output, String> {
+        let image_slots = work.image_slots.take();
+        let input = super::payload::to_mm_input(work)?;
+        sglang_mm::driver::process_cached_with_slots(
+            self.family.as_ref(),
+            input,
+            self.cache.as_ref(),
+            image_slots.as_deref(),
+            |text| {
+                let tokenizer = self.tokenizer.as_ref().ok_or_else(|| {
+                    "skip_tokenizer_init is set: multimodal text prompts require input_ids"
+                        .to_string()
+                })?;
+                tokenizer.encode(text).map_err(|error| error.to_string())
+            },
+        )
+    }
 }
 
 /// Run the pipeline for one request. `Ok` returns the final expanded ids, the
 /// buffers already parked; `Err` rejects the request back to the client.
-fn process(
-    ctx: &Context,
-    rid: &Rid,
-    mut work: crate::message::request::MmWorkItem,
-) -> Result<Vec<i32>, String> {
+fn process(ctx: &Context, rid: &Rid, mut work: MmWorkItem) -> Result<Vec<i32>, String> {
     let caller_hashes = std::mem::take(&mut work.mm_hashes);
-    let image_slots = work.image_slots.take();
-    let input = super::payload::to_mm_input(work)?;
-    let output = sglang_mm::driver::process_cached_with_slots(
-        ctx.family.as_ref(),
-        input,
-        ctx.cache.as_ref(),
-        image_slots.as_deref(),
-        |text| {
-            let tokenizer = ctx.tokenizer.as_ref().ok_or_else(|| {
-                "skip_tokenizer_init is set: multimodal text prompts require input_ids".to_string()
-            })?;
-            tokenizer.encode(text).map_err(|error| error.to_string())
-        },
-    )?;
+    let output = ctx.preprocess(work)?;
     let mut drain = sglang_mm::qwen_vl::pack_drain(output)?;
     apply_caller_hashes(&mut drain.hashes, &caller_hashes);
     let features = if ctx.feature_shm {

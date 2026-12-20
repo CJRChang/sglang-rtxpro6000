@@ -61,5 +61,16 @@ rayon = { version = "1.10", optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 # Native media fetch (stage 1 of the server MM pipeline); rustls so the
-# extension never links the system OpenSSL.
-ureq = { version = "2", default-features = false, features = ["tls", "gzip"] }
+# extension never links the system OpenSSL. No `gzip` feature: the client must
+# see the response's declared (encoded) `Content-Length` to reject an oversized
+# body before it transfers, and a decompressing client erases it — see
+# `common::fetch::media_download`.
+reqwest = { version = "0.12", default-features = false, features = [
+    "blocking",
+    "rustls-tls-webpki-roots",
+] }
+# The one encoding we advertise, decoded by hand for the same reason.
+flate2 = "1"
+# WHATWG URL parse/join for the media URL policy — the very parser reqwest uses,
+# so the policy check and the fetch can never disagree about which host is hit.
+url = "2"

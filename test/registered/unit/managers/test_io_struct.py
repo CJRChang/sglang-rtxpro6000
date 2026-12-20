@@ -351,6 +351,47 @@ class TestTokenizedReqInputMsgpack(unittest.TestCase):
             "0000000d939102a5696e743136a363707501000200",
         )
 
+    def test_cache_namespace_wire_indices(self):
+        # The embedded Rust server mirrors this struct as a msgspec `array_like`
+        # POSITIONAL array (rust/sglang-server/src/message/io_struct.rs) and emits
+        # through `cache_salt`, so the two cache namespaces must stay on the
+        # indices its chat route writes them at: insert a field above either one
+        # and the scheduler reads a namespace out of the wrong slot, which costs
+        # every Chat request its radix-cache partitioning. Sender side is pinned
+        # by `header_cache_namespace_block_is_positionally_aligned`.
+        fields = TokenizedGenerateReqInput.__struct_fields__
+        # Element 0 is the msgspec tag; BaseReq contributes `rid` and
+        # `http_worker_ipc` ahead of the declared fields.
+        self.assertEqual(
+            {name: 1 + fields.index(name) for name in ("extra_key", "cache_salt")},
+            {"extra_key": 35, "cache_salt": 44},
+        )
+
+        positions = msgspec.msgpack.decode(
+            msgpack_encode(
+                TokenizedGenerateReqInput(
+                    rid="r",
+                    input_text="hi",
+                    input_ids=None,
+                    input_embeds=None,
+                    mm_inputs=None,
+                    token_type_ids=None,
+                    sampling_params=SamplingParams(),
+                    return_logprob=False,
+                    logprob_start_len=0,
+                    top_logprobs_num=0,
+                    token_ids_logprob=None,
+                    stream=False,
+                    extra_key="tenant-A",
+                    cache_salt="salt-B",
+                )
+            )
+        )
+        # The Rust header ends at cache_salt. Later defaulted Python fields
+        # can be appended without shifting either namespace.
+        self.assertEqual(positions[35], "tenant-A")
+        self.assertEqual(positions[44], "salt-B")
+
     @unittest.skipUnless(torch.cuda.is_available(), "CUDA is not available")
     def test_empty_cpu_tensor_restore_ignores_default_device(self):
         previous_device = torch.get_default_device()
