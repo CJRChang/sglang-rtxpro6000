@@ -176,6 +176,8 @@ a total download limit.
 If the server uses a proxy, a nonblank `no_proxy` takes precedence over
 `NO_PROXY`. Penny uses the uppercase list only when the lowercase value
 is missing or blank. It checks each redirect separately.
+For IPv6, use a bare address such as `2001:db8::1` to bypass the proxy on
+all ports, or `[2001:db8::1]:8443` to match that explicit port only.
 
 ## Speculation and precision escape hatches
 
