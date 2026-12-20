@@ -14,9 +14,7 @@
 //! reference, `python/sglang/srt/entrypoints/openai/responses_adapters.py`, for
 //! the same inventories and histories.
 //!
-//! ponytail / remaining: only the obfuscation / `include` surfaces (logprobs,
-//! encrypted reasoning content) are untested, because the route refuses them by
-//! name — see the refusal case list. The tool-result turn uses a template
+//! The tool-result turn uses a template
 //! written to a temp tokenizer config: the built-in chatml spec has no tool
 //! role, exactly as Python's legacy templates do not.
 
@@ -242,6 +240,7 @@ async fn unary_turn_round_trips_through_the_mock_scheduler() {
             "model": "model",
             "instructions": "be brief",
             "input": "capital of France?",
+            "client_metadata": {"trace": "private-unary"},
             "max_output_tokens": 10,
         }),
     )
@@ -257,6 +256,7 @@ async fn unary_turn_round_trips_through_the_mock_scheduler() {
         prompt.contains("capital of France?"),
         "input missing: {prompt}"
     );
+    assert!(!prompt.contains("private-unary"));
     assert!(!generate.stream);
     assert_eq!(generate.sampling_params.max_new_tokens, Some(10));
     // Responses' own terminal defaults (0.7 / 1.0), not chat's 1.0.
@@ -273,6 +273,8 @@ async fn unary_turn_round_trips_through_the_mock_scheduler() {
     assert_eq!(value["model"], "model");
     assert_eq!(value["store"], false);
     assert_eq!(value["instructions"], "be brief");
+    assert_eq!(value["metadata"], json!({}));
+    assert!(value.get("client_metadata").is_none());
     assert_eq!(value["max_output_tokens"], 10);
     assert_eq!(value["incomplete_details"], Value::Null);
     assert_eq!(value["output"].as_array().unwrap().len(), 1);
@@ -754,6 +756,40 @@ async fn a_closed_inbox_refuses_a_stream_before_it_opens() {
     assert_eq!(value["error"]["type"], "InternalServerError");
 }
 
+#[tokio::test]
+async fn codex_client_metadata_stays_out_of_the_prompt_and_stream() {
+    let (senders, mock) = mock_scheduler();
+    let metadata = json!({"case": "public-tag"});
+    let body = json!({
+        "input": "Hello",
+        "stream": true,
+        "store": false,
+        "client_metadata": {"case": "private-tag", "instructions": "private-instruction"},
+        "metadata": metadata,
+        "include": ["reasoning.encrypted_content"]
+    });
+    let served = post(app(senders, None), body).await;
+    let (rid, sink, generate) = take_generate(&mock).await;
+    let prompt = generate.text.unwrap();
+    assert!(prompt.contains("Hello"));
+    assert!(!prompt.contains("private-tag"));
+    assert!(!prompt.contains("private-instruction"));
+    sink.try_send(chunk(rid.as_str(), "Hi", true)).unwrap();
+
+    let stream = read_all(served.await.unwrap()).await;
+    assert!(!stream.contains("client_metadata"));
+    assert!(!stream.contains("private-tag"));
+    assert!(!stream.contains("private-instruction"));
+    assert!(!stream.contains("encrypted_content"));
+    let frames = events(&stream);
+    assert_eq!(frames.last().unwrap().0, "response.completed");
+    for (_, data) in frames {
+        if let Some(response) = data.get("response") {
+            assert_eq!(response["metadata"], metadata);
+        }
+    }
+}
+
 /// Every option this stateless route cannot honour, and every shape it does not
 /// implement, is refused by name — before anything reaches the scheduler, so a
 /// refusal can never half-run a turn.
@@ -773,6 +809,14 @@ async fn stateful_and_unsupported_options_are_refused_before_submit() {
         (
             json!({"input": "hi", "include": ["message.output_text.logprobs"]}),
             "include",
+        ),
+        (
+            json!({"input": "hi", "include": ["reasoning.encrypted_content", "unknown"]}),
+            "include",
+        ),
+        (
+            json!({"input": "hi", "client_metadata": {}, "client_other": true}),
+            "client_other",
         ),
         (json!({"input": "hi", "prompt": {"id": "pt_x"}}), "prompt"),
         (json!({"input": "hi", "top_logprobs": 2}), "top_logprobs"),
