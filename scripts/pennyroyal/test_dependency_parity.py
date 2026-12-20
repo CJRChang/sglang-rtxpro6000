@@ -444,7 +444,7 @@ class DependencyParityTests(unittest.TestCase):
         self.assertEqual(MANIFEST["qualified"]["interpreter"], ".venv/bin/python")
         self.assertEqual(
             MANIFEST["qualified"]["sglang_source"],
-            "50338b41558e54983a5a6aaf5753d603c460a5c0",
+            "9be2daa398d82568cac74d54bd0e5c329a018a18",
         )
         additions = sum(
             1
@@ -595,14 +595,14 @@ class DependencyParityTests(unittest.TestCase):
         # The capture names the real qualified interpreter and imported source, not
         # the earlier editable origin's stale metadata; the recorded paths are
         # portable relative to the native install root of the manifest.
-        self.assertEqual(QUALIFIED["inspected"], "2026-12-18")
+        self.assertEqual(QUALIFIED["inspected"], "2026-12-19")
         self.assertEqual(
             QUALIFIED["package_list_sha256"],
             "b24f8b6f3d8b98953ea9478042b1ac03bf9751f1184f759b79780524130ebf22",
         )
         self.assertEqual(
             QUALIFIED["sglang_source"],
-            "50338b41558e54983a5a6aaf5753d603c460a5c0",
+            "9be2daa398d82568cac74d54bd0e5c329a018a18",
         )
         self.assertEqual(MODULE.ACCEPTED_HUMMING_INSTALLED, "0.1.10")
         self.assertEqual(
