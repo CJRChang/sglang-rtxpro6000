@@ -252,6 +252,7 @@ struct Decoded {
 }
 
 fn decode(mut raw: Value) -> Result<Decoded, Failure> {
+    accommodate_image_urls(&mut raw)?;
     reject_input(&raw)?;
     accommodate_thinking(&mut raw);
     // A null `top_k` is an omitted one, exactly as the shared Chat route reads it.
@@ -343,10 +344,13 @@ fn reject_input(raw: &Value) -> Result<(), Failure> {
                             for item in nested {
                                 // A malformed part otherwise makes Dynamo's entire optional
                                 // tool_result.content disappear, including any adjacent text.
+                                // A `url` source only reaches these mandatory strings through
+                                // `accommodate_image_urls`, which validated `source.url` first.
                                 match part_kind(item) {
                                     "text" if item["text"].is_string() => {}
                                     "image"
-                                        if item["source"]["type"] == "base64"
+                                        if (item["source"]["type"] == "base64"
+                                            || item["source"]["type"] == "url")
                                             && item["source"]["media_type"].is_string()
                                             && item["source"]["data"].is_string() => {}
                                     "tool_reference" => {}
@@ -833,7 +837,85 @@ fn thinking_history(blocks: &[AnthropicContentBlock]) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("\n"))
 }
 
+/// Anthropic URL image sources (`{"type":"url","url":"https://..."}`) have no
+/// field that survives the typed `AnthropicImageSource` decode, which carries
+/// mandatory `type`, `media_type` and `data` strings only, so recognized
+/// http(s) sources are rewritten onto `data` in the raw JSON before the decode
+/// and the route prefetches them before submitting. Only image blocks in the
+/// positions where images are allowed are rewritten — user turns and nested
+/// tool results, so the existing role guard still decides placement — and a
+/// `url` source without a string http(s) `url` is refused outright even when
+/// `media_type`/`data` are already supplied: the post-normalization shape is
+/// not an input an outside caller can inject. File URLs, disk paths and
+/// standard base64 sources are left exactly as the checks above already
+/// treat them. No marker keys are injected.
+fn accommodate_image_urls(raw: &mut Value) -> Result<(), Failure> {
+    let Some(messages) = raw.get_mut("messages").and_then(Value::as_array_mut) else {
+        return Ok(());
+    };
+    for message in messages {
+        let user = message.get("role").and_then(Value::as_str) == Some("user");
+        let Some(content) = message.get_mut("content").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        for part in content {
+            // Compared eagerly so no borrow of `part` is held across the rewrite.
+            let image = user && part.get("type").and_then(Value::as_str) == Some("image");
+            let tool_result = part.get("type").and_then(Value::as_str) == Some("tool_result");
+            if image {
+                normalize_url_source(part)?;
+            } else if tool_result {
+                let Some(nested) = part.get_mut("content").and_then(Value::as_array_mut) else {
+                    continue;
+                };
+                for item in nested {
+                    if item.get("type").and_then(Value::as_str) == Some("image") {
+                        normalize_url_source(item)?;
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Rewrites one recognized source in place: `{"type":"url","url":<http(s)>}`
+/// becomes `{"type":"url","media_type":<given or "">,"data":<url>}`. A missing,
+/// non-string or non-http(s) `url` on a `type: "url"` source is a 400 —
+/// whatever else the source carries. Anything else is left to the checks
+/// that already existed.
+fn normalize_url_source(part: &mut Value) -> Result<(), Failure> {
+    let Some(source) = part.get_mut("source").and_then(Value::as_object_mut) else {
+        return Ok(());
+    };
+    if source.get("type").and_then(Value::as_str) != Some("url") {
+        return Ok(());
+    }
+    let url = source
+        .get("url")
+        .and_then(Value::as_str)
+        .filter(|url| super::openai::is_http_image_url(url))
+        .map(str::to_owned)
+        .ok_or_else(|| Failure::invalid("image URL source must carry an http(s) `url`"))?;
+    if !source.get("media_type").is_some_and(Value::is_string) {
+        source.insert("media_type".to_owned(), Value::from(""));
+    }
+    source.insert("data".to_owned(), Value::from(url));
+    source.remove("url");
+    Ok(())
+}
+
 fn image_part(source: &AnthropicImageSource) -> Result<Value, Failure> {
+    // A URL source reached here only through `accommodate_image_urls`, which
+    // validated `source.url` and parked it in `data`; the route fetches it
+    // (and the worker applies its format policy to the bytes) before
+    // submitting.
+    if source.source_type == "url" {
+        if !super::openai::is_http_image_url(&source.data) {
+            return Err(Failure::invalid("image URL source must be an http(s) URL"));
+        }
+        return Ok(json!({"type":"image_url", "image_url":{"url":source.data}}));
+    }
     if source.source_type != "base64"
         || !matches!(source.media_type.as_str(), "image/png" | "image/jpeg")
         || source.data.is_empty()
@@ -1109,7 +1191,7 @@ async fn run(state: &AppState, decoded: &Decoded, stream: bool) -> Result<Turn, 
         top_k,
     } = translate(state, &decoded.request, decoded)?;
     let prepared = prepare_chat_with_media(state, chat, kwargs, raw_tools);
-    let (chat, prompt, mm) = match prepared {
+    let (chat, prompt, mut mm) = match prepared {
         Ok(prepared) => prepared,
         Err(response) => return Err(Failure::from_openai(response).await),
     };
@@ -1143,6 +1225,13 @@ async fn run(state: &AppState, decoded: &Decoded, stream: bool) -> Result<Turn, 
         && sampling.json_schema.is_none()
     {
         return Err(unsupported("strict tools without a tool grammar"));
+    }
+    // Every cheap rejection has run by now; fetch URL image sources before
+    // anything is submitted. A failed fetch is this route's 400.
+    if let Some(mm) = mm.as_mut()
+        && let Err(error) = crate::api_server::prefetch::prefetch(mm).await
+    {
+        return Err(Failure::invalid(error));
     }
     let uses_tool_call_structural_tag = sampling.structural_tag.is_some();
     let parallel_tool_calls = chat.parallel_tool_calls.unwrap_or(true);
@@ -1465,30 +1554,44 @@ async fn count(
         .await
         .expect("the count semaphore is never closed");
     let prepared = prepare_chat_with_media(state, chat, kwargs, raw_tools);
-    let (_chat, prompt, mm) = match prepared {
+    let (_chat, prompt, mut mm) = match prepared {
         Ok(prepared) => prepared,
         Err(response) => return Err(Failure::from_openai(response).await),
     };
+    // Images count only against a ready processor, and it is taken before any
+    // network I/O so a doomed request never fetches. Text requests never
+    // touch it. The permit stays held across the fetch and the blocking
+    // encode, exactly as before.
+    let processor = mm_context
+        .as_ref()
+        .and_then(|slot| slot.get())
+        .and_then(std::sync::Weak::upgrade);
+    if mm.is_some() && processor.is_none() {
+        return Err(Failure::invalid(
+            "count_tokens requires a ready image processor for images",
+        ));
+    }
+    // URL sources must be in memory before counting, exactly as before a
+    // generation; a failed fetch is this route's 400.
+    if let Some(mm) = mm.as_mut()
+        && let Err(error) = crate::api_server::prefetch::prefetch(mm).await
+    {
+        return Err(Failure::invalid(error));
+    }
     let tokenizer = tokenizer.clone();
     let counted = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         if let Some(mm) = mm {
-            let Some(context) = mm_context
-                .as_ref()
-                .and_then(|slot| slot.get())
-                .and_then(std::sync::Weak::upgrade)
-            else {
-                return Err(Failure::invalid(
-                    "count_tokens requires a ready image processor for images",
-                ));
-            };
-            // The adapter accepts inline images only. The worker's output is
-            // already the final token sequence, including any automatic prefix.
+            let context = processor.expect("checked against `mm` before the fetch above");
+            // The adapter accepts inline and prefetched images. The worker's
+            // output is already the final token sequence, including any
+            // automatic prefix.
             let output = context
                 .preprocess(MmWorkItem {
                     text: Some(prompt),
                     image_data: mm.image_data,
                     image_slots: mm.image_slots,
+                    prefetched: mm.prefetched,
                     ..Default::default()
                 })
                 .map_err(Failure::invalid)?;

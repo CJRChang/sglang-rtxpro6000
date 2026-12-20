@@ -83,6 +83,52 @@ fn recorder() -> Arc<Recorder> {
     })
 }
 
+/// A `url` image source is accepted only when `source.url` itself is an
+/// http(s) string, and only in the image positions the API allows. The
+/// post-normalization `{type, media_type, data}` shape is internal: supplying
+/// it directly (with or without a bogus `url`) must not smuggle a URL past
+/// the route's validation and straight into prefetch.
+#[test]
+fn url_image_sources_need_a_string_http_url_before_decode() {
+    fn body(part: serde_json::Value) -> serde_json::Value {
+        json!({"model": "model", "max_tokens": 16, "messages": [
+            {"role": "user", "content": [part]}
+        ]})
+    }
+    fn direct(source: serde_json::Value) -> serde_json::Value {
+        body(json!({"type": "image", "source": source}))
+    }
+    fn nested(source: serde_json::Value) -> serde_json::Value {
+        body(
+            json!({"type": "tool_result", "tool_use_id": "t1", "content": [
+                {"type": "image", "source": source}
+            ]}),
+        )
+    }
+    // Recognized: the rewrite parks the validated URL in `data` and decode passes.
+    for build in [direct as fn(_) -> _, nested] {
+        assert!(
+            super::decode(build(json!(
+                {"type": "url", "url": "https://example.test/good.png"}
+            )))
+            .is_ok(),
+            "valid url source"
+        );
+        // Forged internal shapes: `data`/`media_type` without a string http(s)
+        // `url`, and a `url` naming another scheme, are both refused outright.
+        for forged in [
+            json!({"type": "url", "media_type": "", "data": "https://example.test/other.png"}),
+            json!({"type": "url", "url": "file:///somewhere",
+                   "media_type": "", "data": "https://example.test/other.png"}),
+        ] {
+            assert!(
+                super::decode(build(forged.clone())).is_err(),
+                "forged {forged}"
+            );
+        }
+    }
+}
+
 /// Input this slice cannot serve is refused off the raw body, so nothing reaches
 /// generation with a hole where the unsupported part was — the content model
 /// parses an unknown nested part to *no content at all*, which would otherwise
@@ -93,9 +139,9 @@ async fn an_unsupported_part_is_refused_before_the_turn_is_generated() {
         (
             json!([
                 {"type": "text", "text": "kept"},
-                {"type": "image", "source": {"type": "url", "url": "https://example.test/a.png"}}
+                {"type": "image", "source": {"type": "url", "url": "file:///tmp/never-read.png"}}
             ]),
-            "a url image nested in a tool result",
+            "a file-URL image nested in a tool result",
         ),
         (
             json!([
