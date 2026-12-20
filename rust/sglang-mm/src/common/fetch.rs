@@ -593,10 +593,11 @@ fn host_port_of(url: &str) -> Option<(String, Option<u16>)> {
 
 /// `NO_PROXY` semantics as `requests` implements them: comma-separated
 /// entries; `*` matches everything; an IPv4 CIDR entry matches an IPv4 host in
-/// that network (requests supports IPv4 networks only); a `host:port` entry
-/// matches only that explicit port; otherwise an entry matches a host that
-/// equals it or is a subdomain of it (leading dots ignored). Kept pure so it
-/// is testable without mutating process-global env.
+/// that network (requests supports IPv4 networks only); an IPv6 entry is
+/// compared below as parsed addresses before any `host:port` reading; a
+/// `host:port` entry matches only that explicit port; otherwise an entry
+/// matches a host that equals it or is a subdomain of it (leading dots
+/// ignored). Kept pure so it is testable without mutating process-global env.
 fn no_proxy_matches(no_proxy: &str, host: &str, port: Option<u16>) -> bool {
     no_proxy.split(',').any(|entry| {
         let entry = entry.trim().trim_start_matches('.').to_ascii_lowercase();
@@ -611,6 +612,43 @@ fn no_proxy_matches(no_proxy: &str, host: &str, port: Option<u16>) -> bool {
                 .parse::<std::net::Ipv4Addr>()
                 .is_ok_and(|ip| in_ipv4_network(ip, net, bits));
         }
+        // IPv6 gets its own comparison first, on parsed addresses rather than
+        // text, so any valid spelling of one address (`fd00::abcd`,
+        // `FD00:0:0:0:0:0:0:ABCD`) matches the bracketed form `Url::host_str()`
+        // hands over, and never misreads the numeric ending of a bare address
+        // like `fd00::1` as a port. A bare entry matches every port; only the
+        // balanced `[address]:port` form spells one, and it must equal the
+        // port the hop spelled. Anything else bracketed — an unpaired
+        // bracket, trailing junk, a `+` or an out-of-range port — is
+        // malformed and matches nothing.
+        if entry.starts_with('[') {
+            let Some(rest) = entry.strip_prefix('[') else {
+                return false;
+            };
+            let Some((address, tail)) = rest.split_once(']') else {
+                return false;
+            };
+            if !tail.is_empty() {
+                let Some(digits) = tail.strip_prefix(':') else {
+                    return false;
+                };
+                if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                    return false;
+                }
+                let Ok(spelled) = digits.parse::<u16>() else {
+                    return false;
+                };
+                if Some(spelled) != port {
+                    return false;
+                }
+            }
+            return address
+                .parse::<std::net::Ipv6Addr>()
+                .is_ok_and(|address| host_ipv6(host) == Some(address));
+        }
+        if let Ok(address) = entry.parse::<std::net::Ipv6Addr>() {
+            return host_ipv6(host) == Some(address);
+        }
         let (entry_host, entry_port) = match entry.rsplit_once(':') {
             Some((h, p)) if p.bytes().all(|b| b.is_ascii_digit()) => (h, p.parse::<u16>().ok()),
             _ => (entry.as_str(), None),
@@ -620,6 +658,14 @@ fn no_proxy_matches(no_proxy: &str, host: &str, port: Option<u16>) -> bool {
         }
         host == entry_host || host.ends_with(&format!(".{entry_host}"))
     })
+}
+
+/// `Url`'s bracketed IPv6 host as a parsed address, and nothing else.
+fn host_ipv6(host: &str) -> Option<std::net::Ipv6Addr> {
+    match host.strip_prefix('[')?.strip_suffix(']') {
+        Some(address) => address.parse().ok(),
+        None => None,
+    }
 }
 
 fn parse_ipv4_cidr(entry: &str) -> Option<(std::net::Ipv4Addr, u32)> {
@@ -1246,6 +1292,73 @@ mod tests {
             Some(9443),
             &any_port
         ));
+    }
+
+    /// `NO_PROXY` IPv6 entries are compared as parsed addresses, not text:
+    /// any valid spelling matches the bracketed host `Url::host_str()` hands
+    /// the bypass check, the numeric ending of a bare address is never a
+    /// port, only the balanced `[address]:port` form spells one (and it must
+    /// equal the port the hop spelled, scheme default spelled vs omitted
+    /// included), and a malformed or out-of-range entry matches nothing.
+    #[test]
+    fn no_proxy_matches_ipv6_by_parsed_address() {
+        let _env = env_guard(&[]);
+        let bypasses = |list: &str, text: &str| {
+            let pairs = [("NO_PROXY", list)];
+            let listed = fixed_env(&pairs);
+            let url = Url::parse(text).unwrap();
+            bypasses_proxy_in(&url, spelt_port(&url, text), &listed)
+        };
+
+        // The original finding, and alternate spellings of one address.
+        assert!(bypasses("fd00::abcd", "http://[fd00::abcd]/image.png"));
+        assert!(bypasses(
+            "fd00:0:0:0:0:0:0:ABCD",
+            "http://[fd00::abcd]/image.png"
+        ));
+        // A numeric ending is part of the address, never a port.
+        assert!(bypasses("fd00::1", "http://[fd00::1]/image.png"));
+        assert!(bypasses("fd00::abcd:8443", "http://[fd00::abcd:8443]/a"));
+        // ...which a bracketed port says differently: that entry is the
+        // address with a port spelled, matching only that port.
+        assert!(!bypasses("fd00::abcd:8443", "http://[fd00::abcd]:8443/a"));
+        // Explicit ports: exact spelled match; wrong port and other
+        // addresses not; default spelled distinct from default omitted.
+        assert!(bypasses("[fd00::abcd]:8443", "http://[fd00::abcd]:8443/a"));
+        assert!(!bypasses("[fd00::abcd]:8443", "http://[fd00::abcd]:9443/a"));
+        assert!(!bypasses("[fd00::abcd]:8443", "http://[fd00::abce]:8443/a"));
+        assert!(bypasses("[fd00::abcd]:80", "http://[fd00::abcd]:80/a"));
+        assert!(!bypasses("[fd00::abcd]:80", "http://[fd00::abcd]/a"));
+        // Portless forms — bracketed or bare — cover every port; a
+        // bracketless entry is exact-address only, never a DNS suffix.
+        assert!(bypasses("[fd00::abcd]", "http://[fd00::abcd]:9443/a"));
+        assert!(bypasses("fd00::abcd", "http://[fd00::abcd]:9443/a"));
+        assert!(!bypasses("fd00::abcd", "http://[fd00::abce]/image.png"));
+        assert!(!bypasses("::abcd", "http://[fd00::abcd]/image.png"));
+        // Malformed entries match nothing, and do not fall through to the
+        // hostname rules (which would read the brackets and port as text).
+        assert!(!bypasses("[fd00::abcd", "http://[fd00::abcd]/image.png"));
+        assert!(!bypasses(
+            "[fd00::abcd]:65536",
+            "http://[fd00::abcd]/image.png"
+        ));
+        assert!(!bypasses(
+            "[fd00::abcd]junk",
+            "http://[fd00::abcd]/image.png"
+        ));
+        assert!(!bypasses("[fd00::abcd]]", "http://[fd00::abcd]/image.png"));
+        assert!(!bypasses(
+            "[fd00::abcd]:+80",
+            "http://[fd00::abcd]:80/image.png"
+        ));
+        // IPv4, CIDR, wildcard and hostname matching are exactly as before.
+        assert!(bypasses("10.0.0.0/8", "http://10.1.2.3/x"));
+        assert!(!bypasses("10.0.0.0/8", "http://11.1.2.3/x"));
+        assert!(bypasses("internal:8443", "http://internal:8443/x"));
+        assert!(!bypasses("internal:8443", "http://internal:9443/x"));
+        assert!(bypasses("internal", "http://a.b.internal/"));
+        assert!(!bypasses("internal", "http://notinternal/"));
+        assert!(bypasses("*", "http://[fd00::abcd]/x"));
     }
 
     /// The spelled port comes from the hop's own authority — never from the path,
