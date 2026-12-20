@@ -429,3 +429,125 @@ async fn bare_function_is_prose_in_the_jail_even_when_split_or_unfinished() {
         assert_eq!(text, chunks.concat());
     }
 }
+
+async fn assert_fence_routes(chunks: &[&str], expected_text: &str, expected_chars: &[&str]) {
+    let expected_calls: Vec<_> = expected_chars
+        .iter()
+        .map(|chars| json!({"chars": chars, "session_id": 7, "repositories": []}))
+        .collect();
+    let (text, calls) =
+        parse_chat_tool_calls(chunks.concat(), Some(PARSER), Some(&[write_stdin()]), true).await;
+    assert_eq!(text, expected_text, "unary prose");
+    let calls: Vec<Value> = calls
+        .unwrap_or_default()
+        .into_iter()
+        .map(|call| {
+            assert_eq!(call.function.name, "write_stdin");
+            serde_json::from_str(&call.function.arguments).unwrap()
+        })
+        .collect();
+    assert_eq!(calls, expected_calls, "unary calls");
+
+    for inline_finish in [false, true] {
+        let mut items: Vec<_> = chunks
+            .iter()
+            .enumerate()
+            .map(|(index, text)| {
+                let finish = (inline_finish && index + 1 == chunks.len()).then_some(Finish::Stop);
+                stream_item(text, finish)
+            })
+            .collect();
+        if !inline_finish {
+            items.push(stream_done(Finish::Stop));
+        }
+        let mut output = apply_tool_calling_jail(
+            Some(PARSER.into()),
+            Some(Choice::Auto),
+            Some(vec![write_stdin()]),
+            false,
+            stream::iter(items),
+        )
+        .boxed();
+        let mut text = String::new();
+        let mut calls = vec![];
+        let mut ids = std::collections::HashSet::new();
+        let mut finish = None;
+        while let Some(item) = output.next().await {
+            assert!(finish.is_none(), "content followed the finish frame");
+            let choice = choice(&item);
+            if let Some(ChatCompletionMessageContent::Text(delta)) = &choice.delta.content {
+                text.push_str(delta);
+            }
+            if expected_calls.is_empty() {
+                assert!(choice.delta.tool_calls.is_none(), "{:?}", choice.delta);
+            }
+            for call in choice.delta.tool_calls.iter().flatten() {
+                assert_eq!(call.index as usize, calls.len());
+                assert!(ids.insert(call.id.as_ref().unwrap().clone()));
+                calls.push(arguments(call));
+            }
+            finish = choice.finish_reason;
+        }
+        assert_eq!(text, expected_text, "streaming prose");
+        assert_eq!(calls, expected_calls, "streaming calls");
+        let expected_finish = if expected_calls.is_empty() {
+            Finish::Stop
+        } else {
+            Finish::ToolCalls
+        };
+        assert_eq!(finish, Some(expected_finish));
+    }
+}
+
+#[tokio::test]
+async fn fenced_example_survives_split_delimiters_and_contentless_finish() {
+    let xml = call("λ &amp;", "[]");
+    let tail = xml.strip_prefix("<tool_").unwrap();
+    let split = ["Example:\n`", "``xml\n<tool_", tail, "\n``", "`"];
+    let source = split.concat();
+    let single_chars: Vec<_> = source
+        .char_indices()
+        .map(|(offset, ch)| &source[offset..offset + ch.len_utf8()])
+        .collect();
+    for chunks in [&[source.as_str()][..], &split, &single_chars] {
+        assert_fence_routes(chunks, &source, &[]).await;
+    }
+}
+
+#[tokio::test]
+async fn real_calls_on_both_sides_of_a_fenced_example_preserve_the_example() {
+    let before = call("before", "[]");
+    let after = call("after", "[]");
+    let example = format!(
+        "\nExample:\n```xml\n{}\n```\nDone.\n",
+        call("literal", "[]")
+    );
+    let source = format!("{before}{example}{after}");
+    let single_chars: Vec<_> = source
+        .char_indices()
+        .map(|(offset, ch)| &source[offset..offset + ch.len_utf8()])
+        .collect();
+    for chunks in [
+        &[&before[..], &example[..], &after[..]][..],
+        &[&source[..]],
+        &single_chars,
+    ] {
+        assert_fence_routes(chunks, &example, &["before", "after"]).await;
+    }
+
+    let third = call("last", "[]");
+    let longer = format!("{before}{example}{after}{example}{third}");
+    assert_fence_routes(&[&longer], &example.repeat(2), &["before", "after", "last"]).await;
+}
+
+#[tokio::test]
+async fn fence_tracking_preserves_an_ordinary_partial_tool_opener_at_eof() {
+    assert_fence_routes(&["Ordinary prose <to", "ol_"], "Ordinary prose <tool_", &[]).await;
+}
+
+#[tokio::test]
+async fn line_start_inline_span_is_not_a_fence_before_a_real_call() {
+    let prefix = "`example` ";
+    let xml = call("inline", "[]");
+    assert_fence_routes(&[prefix, &xml], prefix, &["inline"]).await;
+}
