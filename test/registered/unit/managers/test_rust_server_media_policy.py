@@ -56,9 +56,7 @@ def _scheduler(server_args):
     )
 
 
-@unittest.skipUnless(
-    is_rust_server_built(), "embedded rust server extension not built"
-)
+@unittest.skipUnless(is_rust_server_built(), "embedded rust server extension not built")
 class TestRustServerMediaPolicy(CustomTestCase):
     @classmethod
     def setUpClass(cls):
