@@ -16,6 +16,11 @@ with native NEXTN and FR-Spec. Check the settings that change on one or
 two GPUs and keep CPU launch checks separate from hardware results.
 
 - [ ] Maintained profile (Flash-Next native NEXTN MTP): full reasoning, tool, long-context and media suites completed.
+- [ ] Run the actual Codex client against `/v1/responses`. Verify a streamed reply, a follow-up and a harmless tool call whose result the answer uses. Resume a test conversation with prior tool output and replay a sanitized history containing standalone page context.
+- [ ] Run Claude Code against the Anthropic `/v1/messages` API. Verify a streamed reply, a follow-up and a tool result used in the answer with thinking enabled. Check `/v1/messages/count_tokens` against reported input usage for the same image prompt, including cached input.
+- [ ] Verify Pi used a tool result in a successful Penny Executor task. Record the task ID and serving revision. Run a separate Pi check only if that evidence is missing or the Pi path has changed since the task ran.
+- [ ] In Open WebUI, verify a streamed reply through `/v1/chat/completions` and a follow-up that depends on the previous turn.
+- [ ] Record each client's version, tested server revision, outcome and any gaps on the release item. Use disposable conversations for dedicated tests. Keep credentials and private histories out of the evidence. Direct API probes supplement the client runs.
 - [ ] Maintained profile: prefill/decode speed and time to first token recorded.
 - [ ] Maintained profile: cache restore checked, including correct answers and actual cache reuse.
 - [ ] Check the changed behavior. Link dated evidence for unchanged paths.
