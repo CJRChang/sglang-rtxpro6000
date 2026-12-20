@@ -13,8 +13,8 @@
     "native_qualified": "332aa244c55cc3bd11829b664323d7673b53c2bd",
     "native_tree": "87670e124df82797f033dd9fdfe77811a1fb62aa",
     "accepted": "2026-12-19",
-    "image_build_revision": "95d472b08f0251b0b8a7d9986a024c8e96a190f6",
-    "image_build_tree": "04ea7404c21fa06c51a3ddd7382eb662e1b98981",
+    "image_build_revision": "63ecae772b57cfef477f32aca431c415561b659d",
+    "image_build_tree": "ddf4b28377ba202e6fc67f9535a25fe1f88a39e9",
     "release_tag": "pennyroyal-v3.3.1",
     "dependency_baseline": {
       "pins": "docker/pennyroyal/native-baseline.json",
@@ -39,14 +39,16 @@
     "rust": {
       "cargo_lock_sha256": "1437125babaf0e7d5c6c80df805c6eebfe8fdfa51b26947481f4b3119892e93b",
       "media_dependencies": "sglang-mm now uses reqwest, flate2 and url directly. The crate versions were already in Cargo.lock."
-    }
+    },
+    "batch_preflight_fix": "55636405c454a9e2fa6102aef836702c68f08cb2"
   },
   "changes": [
     "Restore Codex startup, history replay, page context, image input and tool results on the stateless Responses API.",
     "Handle Claude Code thinking updates, deferred tools, mixed tool results and image token accounting.",
     "Honor Chat stops, sampling, reasoning delivery, assistant continuation and usage options. Preserve multipart spacing, tool arguments and literal examples.",
     "Separate Chat cache entries by cache_salt and extra_key.",
-    "Fetch remote images before dispatch. Check the configured host policy on redirects and enforce byte limits."
+    "Fetch remote images before dispatch. Check the configured host policy on redirects and enforce byte limits.",
+    "Reject an over-limit native /generate batch before fetching media for any member."
   ],
   "native_qualification": {
     "date": "2026-12-19",
@@ -194,12 +196,20 @@
     ]
   },
   "release_checks": {
-    "version_banner": "Penny Royal 3.3.1 | source 95d472b08f",
+    "version_banner": "Penny Royal 3.3.1 | source 63ecae772b",
     "setup_parity_and_workflow": {
       "tests_passed": 307,
       "subtests_passed": 280,
       "skipped": 3,
       "skip_reason": "Docker Compose CLI unavailable"
+    },
+    "native_batch_preflight": {
+      "source": "55636405c454a9e2fa6102aef836702c68f08cb2",
+      "before": "762d6962ad8baa7d2d7d0c8563f739a82ae6c36c",
+      "type": "CPU, offline Rust with loopback fixtures, one test thread",
+      "earlier_fetch_workers_before": 1,
+      "earlier_fetch_workers_after": 0,
+      "prefetch_tests_passed": 8
     }
   },
   "reuse": {
@@ -210,9 +220,9 @@
   },
   "container": {
     "hosted": {
-      "source": "95d472b08f0251b0b8a7d9986a024c8e96a190f6",
-      "workflow": "https://github.com/jpezzulli/pennyroyal/actions/runs/50559775765",
-      "build_tag": "ghcr.io/jpezzulli/sglang-rtxpro6000:build-95d472b08f0251b0b8a7d9986a024c8e96a190f6",
+      "source": "63ecae772b57cfef477f32aca431c415561b659d",
+      "workflow": "https://github.com/jpezzulli/pennyroyal/actions/runs/50561574290",
+      "build_tag": "ghcr.io/jpezzulli/sglang-rtxpro6000:build-63ecae772b57cfef477f32aca431c415561b659d",
       "verification": "Pending hosted image verification."
     }
   },
