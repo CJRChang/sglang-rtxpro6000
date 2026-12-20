@@ -198,6 +198,55 @@ impl ChatGenerationControls {
     }
 }
 
+/// One of the chat body's two radix-cache namespaces (`cache_salt`, `extra_key`),
+/// read the way Python's chat route read them before the native server dropped
+/// them: `ChatCompletionRequest` declares each as
+/// `Optional[Union[List[str], str]] = None` and hands the value to
+/// `GenerateReqInput`, whose normalizers (`_normalize_single_inputs` for one
+/// choice, `_normalize_extra_key` / `_normalize_cache_salt` for several) are what
+/// decides these shapes:
+///
+/// * absent or `null` → no namespace, exactly the 3.3.0 default path;
+/// * `""` → no namespace too (`value or None` in the normalizers) — NOT a
+///   namespace named "empty", which `RadixKey.child_key` keeps distinct from an
+///   unset `extra_key`;
+/// * a list is one namespace per prompt and one chat request is exactly one
+///   prompt, so a single-choice request takes a string only (`"{name} should be a
+///   string for a single request."`) and a parallel one takes a one-element list,
+///   which Python expands over `n` — every choice of a request shares one
+///   namespace, and any other list length is Python's own batch-size error;
+/// * anything else is a 400, the answer pydantic's rejected value became.
+///
+/// The name is quoted in every message, never the value: a salt is caller data
+/// this server does not log.
+fn cache_namespace(
+    body: Option<&Value>,
+    name: &str,
+    choices: usize,
+) -> Result<Option<String>, String> {
+    let Some(value) = body.filter(|value| !value.is_null()) else {
+        return Ok(None);
+    };
+    let text = match value {
+        Value::String(text) => text,
+        Value::Array(items) => {
+            if choices == 1 {
+                return Err(format!("{name} should be a string for a single request."));
+            }
+            let [Value::String(text)] = items.as_slice() else {
+                return Err(if items.len() == 1 {
+                    format!("Every {name} should be a string.")
+                } else {
+                    format!("The length of {name} should be equal to the batch size.")
+                });
+            };
+            text
+        }
+        _ => return Err(format!("{name} should be a list or a string.")),
+    };
+    Ok((!text.is_empty()).then(|| text.to_owned()))
+}
+
 /// Python `_convert_to_internal_request`: the token-id echo is unary-only, so a
 /// stream that asks for either flag is rejected — with Python's own message —
 /// before anything is submitted.
@@ -315,6 +364,11 @@ async fn chat_completions(
         Ok(controls) => controls,
         Err(message) => return openai_error(StatusCode::BAD_REQUEST, message, false),
     };
+    // The two cache namespaces come off the raw body for the same reason:
+    // neither is a Dynamo field, and a chat request that loses them is answered
+    // from whichever tenant's prefix the radix tree happened to hold.
+    let cache_salt = body.get("cache_salt").cloned();
+    let extra_key = body.get("extra_key").cloned();
     let request: CreateChatCompletionRequest = match serde_json::from_value(body) {
         Ok(request) => request,
         Err(error) => {
@@ -447,6 +501,18 @@ async fn chat_completions(
         return openai_error(StatusCode::BAD_REQUEST, message, false);
     }
     let n = request.n.unwrap_or(1) as usize;
+    // Resolved before the first submission, so a malformed namespace is a 400
+    // with nothing in flight. Every choice of the request gets the one value,
+    // because Python expanded the single prompt's namespace over `n`.
+    let (cache_salt, extra_key) = match (
+        cache_namespace(cache_salt.as_ref(), "cache_salt", n),
+        cache_namespace(extra_key.as_ref(), "extra_key", n),
+    ) {
+        (Ok(salt), Ok(key)) => (salt, key),
+        (Err(message), _) | (_, Err(message)) => {
+            return openai_error(StatusCode::BAD_REQUEST, message, false);
+        }
+    };
     // Every choice carries its own copy of the media, so this is a broadcast and
     // pays the native path's clone budget — `n == 1` is not a broadcast and is
     // never charged. Checked once, before the first submission.
@@ -513,6 +579,8 @@ async fn chat_completions(
             logprob_start_len: -1,
             top_logprobs_num: request.top_logprobs.unwrap_or(0) as i64,
             return_text_in_logprobs: want_logprobs.then_some(true),
+            cache_salt: cache_salt.clone(),
+            extra_key: extra_key.clone(),
             ..Default::default()
         };
         let rx = match submit_generation(&state, native, stream, &mut guard).await {
@@ -3166,7 +3234,7 @@ mod tests {
         let header = rmpv::decode::read_value(&mut &bytes[..]).unwrap();
         let fields = header.as_array().unwrap();
         assert_eq!(fields[3].as_str(), Some(prompt));
-        assert_eq!(fields.len(), 34);
+        assert_eq!(fields.len(), 45);
         assert!(
             fields[32].is_nil(),
             "routing_key must precede require_reasoning"
@@ -3348,40 +3416,233 @@ mod tests {
     }
 
     async fn submit_image_chat(body: Value) -> Box<super::GenerateRequest> {
-        let (tm_tx, tm_rx) = flume::unbounded::<TmEvent>();
-        let state = Arc::new(AppState {
-            senders: Senders {
-                tok_manager_tx: tm_tx,
-                abort_tx: flume::unbounded().0,
-                tokenizer_tx: flume::unbounded().0,
-                detokenizer_tx: vec![],
-            },
+        Box::new(submit_chat_choices(body, 1).await.remove(0))
+    }
+
+    /// A state with the model's real template loaded, so a chat body reaches the
+    /// scheduler unless the route's own validation stops it.
+    fn chat_state(senders: Senders) -> Arc<AppState> {
+        Arc::new(AppState {
+            senders,
             response_buf: 8,
             server_args: mm_server_args(),
             chat_formatter: Some(vision_formatter()),
             tokenizer: None,
             response_activity: Default::default(),
-        });
+        })
+    }
+
+    /// Every choice one chat body submits, in submission order. Nothing answers
+    /// the choices, so the handler is stopped once they are in hand.
+    async fn submit_chat_choices(body: Value, choices: usize) -> Vec<super::GenerateRequest> {
+        let (tm_tx, tm_rx) = flume::unbounded::<TmEvent>();
         let task = tokio::spawn(post_json(
-            routes().with_state(state),
+            routes().with_state(chat_state(Senders {
+                tok_manager_tx: tm_tx,
+                ..senders()
+            })),
             "/v1/chat/completions",
             body,
         ));
-
-        let intake = tokio::time::timeout(RECV_TIMEOUT, tm_rx.recv_async())
-            .await
-            .expect("the route submits or the test hangs")
-            .expect("the tm inbox stays open");
-        let TmEvent::Intake(request) = intake else {
-            panic!("chat must submit a request");
-        };
-        let RequestKind::Generate(generated) = request.kind else {
-            panic!("chat must submit a generate request");
-        };
-        // Nothing answers the choice, so stop the handler now that the payload
-        // is in hand.
+        let mut submitted = Vec::with_capacity(choices);
+        for _ in 0..choices {
+            let intake = tokio::time::timeout(RECV_TIMEOUT, tm_rx.recv_async())
+                .await
+                .expect("the route submits or the test hangs")
+                .expect("the tm inbox stays open");
+            let TmEvent::Intake(request) = intake else {
+                panic!("chat must submit a request");
+            };
+            let RequestKind::Generate(generated) = request.kind else {
+                panic!("chat must submit a generate request");
+            };
+            submitted.push(*generated);
+        }
         task.abort();
-        generated
+        submitted
+    }
+
+    /// The namespaces of a submitted choice as the scheduler's msgspec struct
+    /// reads them: `(extra_key, cache_salt)` at wire indices 35 and 44.
+    fn header_namespaces(generated: &super::GenerateRequest) -> (Option<String>, Option<String>) {
+        let bytes = generated.encode_header().unwrap();
+        let fields = rmpv::decode::read_value(&mut &bytes[..])
+            .unwrap()
+            .as_array()
+            .expect("a positional header")
+            .clone();
+        assert_eq!(fields.len(), 45, "header ends at cache_salt");
+        (
+            fields[35].as_str().map(str::to_owned),
+            fields[44].as_str().map(str::to_owned),
+        )
+    }
+
+    /// Both cache namespaces reach the scheduler request, each in its own slot
+    /// and nowhere else: not concatenated, not in the prompt, not in the rid.
+    #[tokio::test]
+    async fn chat_route_forwards_the_cache_namespaces() {
+        // (case, extra fields on the body, expected (extra_key, cache_salt) slots)
+        for (case, extra, expected) in [
+            (
+                "both",
+                serde_json::json!({"cache_salt": "salt-B", "extra_key": "tenant-A"}),
+                (Some("tenant-A"), Some("salt-B")),
+            ),
+            (
+                "cache_salt alone",
+                serde_json::json!({"cache_salt": "salt-B"}),
+                (None, Some("salt-B")),
+            ),
+            (
+                "extra_key alone",
+                serde_json::json!({"extra_key": "tenant-A"}),
+                (Some("tenant-A"), None),
+            ),
+            // The 3.2.2 default: absent, or an explicit null, namespaces nothing.
+            ("omitted", serde_json::json!({}), (None, None)),
+            (
+                "null",
+                serde_json::json!({"cache_salt": null}),
+                (None, None),
+            ),
+            // An empty value is no namespace, not a namespace named "".
+            (
+                "empty",
+                serde_json::json!({"cache_salt": "", "extra_key": ""}),
+                (None, None),
+            ),
+        ] {
+            let mut body = Map::new();
+            body.insert("model".into(), Value::from("model"));
+            body.insert(
+                "messages".into(),
+                serde_json::json!([{"role": "user", "content": "hi"}]),
+            );
+            body.extend(
+                extra
+                    .as_object()
+                    .expect("an object of extra fields")
+                    .clone(),
+            );
+            let generated = submit_chat_choices(Value::Object(body), 1)
+                .await
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| panic!("{case}: one choice must be submitted"));
+            assert_eq!(
+                header_namespaces(&generated),
+                (expected.0.map(str::to_owned), expected.1.map(str::to_owned)),
+                "{case}"
+            );
+            let prompt = generated.text.expect("a rendered prompt");
+            assert!(
+                !prompt.contains("salt-B") && !prompt.contains("tenant-A"),
+                "{case}: a namespace must not reach the prompt: {prompt}"
+            );
+            assert!(
+                !generated.rid.client_facing().contains("salt-B"),
+                "{case}: a namespace must not reach the rid"
+            );
+        }
+    }
+
+    /// Parallel sampling expands one prompt's namespace over its choices
+    /// (Python `_normalize_extra_key`: `[value] * batch * n`), so EVERY choice
+    /// carries it — a choice that missed it would read another tenant's prefix.
+    #[tokio::test]
+    async fn chat_cache_namespaces_reach_every_choice() {
+        let choices = submit_chat_choices(
+            serde_json::json!({
+                "model": "model",
+                "messages": [{"role": "user", "content": "hi"}],
+                "n": 3,
+                // One chat request is one prompt, so the list form carries one
+                // namespace for the whole request.
+                "cache_salt": ["salt-B"],
+                "extra_key": "tenant-A",
+            }),
+            3,
+        )
+        .await;
+        assert_eq!(choices.len(), 3);
+        for (index, generated) in choices.iter().enumerate() {
+            assert_eq!(
+                header_namespaces(generated),
+                (Some("tenant-A".into()), Some("salt-B".into())),
+                "choice {index}"
+            );
+        }
+    }
+
+    /// A namespace the Python route rejected is a 400 here too, before anything
+    /// is submitted — never a request answered from an unpartitioned cache.
+    #[tokio::test]
+    async fn chat_route_rejects_malformed_cache_namespaces() {
+        for (case, field, value, choices, message) in [
+            (
+                "a number",
+                "cache_salt",
+                serde_json::json!(7),
+                1,
+                "list or a string",
+            ),
+            (
+                "an object",
+                "extra_key",
+                serde_json::json!({"t": "salt-B"}),
+                1,
+                "list or a string",
+            ),
+            (
+                "a list",
+                "cache_salt",
+                serde_json::json!(["salt-B"]),
+                1,
+                "for a single request",
+            ),
+            (
+                "a list at n=1",
+                "extra_key",
+                serde_json::json!(["salt-B", "tenant-A"]),
+                1,
+                "for a single request",
+            ),
+            (
+                "two namespaces",
+                "extra_key",
+                serde_json::json!(["salt-B", "tenant-A"]),
+                3,
+                "batch size",
+            ),
+            (
+                "empty list",
+                "cache_salt",
+                serde_json::json!([]),
+                3,
+                "batch size",
+            ),
+            (
+                "a non-string",
+                "cache_salt",
+                serde_json::json!([7]),
+                3,
+                "should be a string",
+            ),
+        ] {
+            let response = chat_generation_request(json!({"n": choices, (field): value}), None)
+                .await
+                .expect_err("a rejected namespace must not reach the scheduler");
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{case}");
+            let body = body_json(response).await;
+            let error = body["error"]["message"].as_str().expect("a message");
+            assert!(error.contains(message), "{case}: {error}");
+            assert!(error.contains(field), "{case}: {error}");
+            assert!(
+                !error.contains("salt-B"),
+                "{case}: a salt is named, never logged: {error}"
+            );
+        }
     }
 
     /// The route lowering of a real typed Chat request: the rendered prompt

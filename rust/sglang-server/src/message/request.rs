@@ -428,6 +428,10 @@ impl GenerateBody {
                 decode_tp_size,
                 routed_dp_rank,
                 disagg_prefill_dp_rank,
+                // Native `/generate` does not port them: its contract is to
+                // ignore the unported `GenerateReqInput` fields, not reject them.
+                extra_key: None,
+                cache_salt: None,
                 mm: pack_mm(image_data, video_data, audio_data),
             },
         )
@@ -682,6 +686,21 @@ pub struct GenerateRequest {
     /// so these are pure passthrough for the scheduler/LB protocol.
     pub routed_dp_rank: Option<i64>,
     pub disagg_prefill_dp_rank: Option<i64>,
+    /// The caller's two radix-cache namespaces, forwarded verbatim to the
+    /// scheduler, which partitions the prefix tree on each of them separately
+    /// (`RadixKey.child_key` Python-side, `KeyNamespaceRef` in the native tree).
+    /// They must stay SEPARATE and must never be folded into the prompt or the
+    /// rid: `extra_key` is also the field the scheduler appends its own namespaces
+    /// to (`Scheduler._maybe_namespace_elastic_radix_cache`, and the LoRA id in
+    /// `Req.__init__`), so joining them would either collide across tenants or
+    /// break that append. `None` means no namespace, and so does `""` — which
+    /// the chat route collapses, because `RadixKey.child_key` keeps an empty
+    /// `extra_key` as its own namespace and would partition where Python did not.
+    ///
+    /// Set by the OpenAI Chat route (the Dynamo request type has neither field);
+    /// native `/generate` does not port them.
+    pub extra_key: Option<String>,
+    pub cache_salt: Option<String>,
     /// Multimodal inputs, carried opaquely. Consumed by the Encoding stage,
     /// which ships them to the MM worker pool; never read by the tokenizer or
     /// serialized onto the scheduler header. Boxed so the common text-only
