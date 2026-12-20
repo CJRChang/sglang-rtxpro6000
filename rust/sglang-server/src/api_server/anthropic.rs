@@ -12,7 +12,7 @@
 //!
 //! An Anthropic turn becomes the OpenAI chat request this same server would
 //! answer, and then runs the chat route's own pieces — nothing is a second copy:
-//! [`prepare_chat_request_with_kwargs`] renders it (template, stops, reasoning
+//! [`prepare_chat_with_media`] renders it (template, stops, reasoning
 //! kwargs, tool declarations), [`reasoning_for_prompt`] picks the parser
 //! the *rendered* prompt asks for, [`chat_sampling`] resolves sampling including
 //! the tool-choice constraint, one [`submit_generation`] carries the
@@ -25,55 +25,20 @@
 //!
 //! # Coverage
 //!
-//! Implemented: string and text-block content, the top-level `system` and inline
-//! system turns (both merged into one leading system message), `thinking` (its
-//! switch reaches the template as `enable_thinking`), prior-turn `thinking`
-//! history, sampling (`temperature`, `top_p`, `top_k`, `stop_sequences`,
-//! `output_config.effort`), custom tools with `tool_choice` (`any` → `required`,
-//! a named tool, `disable_parallel_tool_use`), `tool_use`/`tool_result` turns,
-//! unary and streaming replies with usage, and `count_tokens`.
+//! Text, inline PNG/JPEG (user or tool result), prior thinking, custom tools
+//! including deferred references, and constrained JSON all use the shared
+//! renderer and sampler. Provider-side tools, redacted thinking and external
+//! media sources are refused before the typed read can discard information.
+//! The client can suppress thinking on both wires without changing generation.
 //!
-//! Refused by name, never quietly dropped: media blocks (including one nested in
-//! a `tool_result`, whose text the content model would otherwise have lost beside
-//! it), non-text blocks in any system turn, and any tool declaration that is not a
-//! client tool (a type other than absent, null or `custom` names a provider-side
-//! tool nothing here can invoke, whatever its name),
-//! deferred tools (`defer_loading`), `redacted_thinking` history,
-//! `tool_reference` (it needs a deferred tool), and the server-tool blocks. The
-//! refusals run off the raw body, before the typed read, because that read is
-//! lossy for exactly these shapes. A top-level `system` becomes the leading
-//! system turn and an inline system turn keeps its position (the maintained
-//! template renders it there, as Python's own probe decides). `cache_control`,
-//! `betas`, `metadata`, `thinking.display` and `output_config.task_budget` are
-//! accepted-and-ignored, as in Python.
-//!
-//! # Held back by the shared path
-//!
-//! One fact of the unary fold is the shared Chat path's, not this adapter's, and
-//! is deliberately not worked around here (a second copy of it would be a second
-//! path): the fold lets a parsed tool call hide a stop at the token cap, so a call
-//! that also ran out of room reports `tool_use` rather than the cap. It is visible
-//! in the tests below rather than papered over.
-//!
-//! Prompt usage is not one of them. This route asks the shared stream for
-//! `continuous_usage_stats` the way Python's adapter does, so the usage snapshot
-//! rides the first content frame and `message_start` states the prompt the
-//! scheduler measured while the terminal `message_delta` states only the output
-//! count, as Python ships it; the counts are never invented, because a frame the
-//! scheduler never measured carries no usage at all and answers as nothing said.
-//!
-//! # Count parity
-//!
-//! `count_tokens` counts the ids of the prompt the messages route would submit:
-//! the same render, the same tokenizer, and the same auto-special prefix strip
-//! the tokenizer pool applies to a template-rendered prompt. Two gaps, stated
-//! rather than papered over: a multimodal prompt counts its placeholders and
-//! not the expanded vision tokens the scheduler runs (image content is refused
-//! in this slice anyway), and the cached split of the prompt is the operator's
-//! `--enable-cache-report` decision, taken by the chat route and so by this one:
-//! without it `cache_read_input_tokens` stays absent and `input_tokens` is the
-//! whole prompt, with it the hit subtracts exactly as Python's adapter does.
+//! Text counts use the same render, tokenizer and auto-special prefix strip as
+//! generation. Image counts use the serving worker's own processor and final
+//! token layout without scheduling generation or parking image features.
+//! Prompt cache reporting follows the operator's `--enable-cache-report`.
+//! Streaming uses continuous usage snapshots: `message_start` states the prompt,
+//! `message_delta` the final output count.
 
+use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 use std::sync::Arc;
 
@@ -92,25 +57,27 @@ use dynamo_protocols::types::ChatCompletionToolChoiceOption;
 use dynamo_protocols::types::CreateChatCompletionRequest;
 use dynamo_protocols::types::anthropic::{
     AnthropicContentBlock, AnthropicCountTokensResponse, AnthropicCreateMessageRequest,
-    AnthropicDelta, AnthropicErrorBody, AnthropicErrorResponse, AnthropicMessageContent,
-    AnthropicMessageDeltaBody, AnthropicMessageResponse, AnthropicResponseContentBlock,
-    AnthropicRole, AnthropicStopReason, AnthropicStreamEvent, AnthropicToolChoice,
-    AnthropicToolChoiceMode, AnthropicUsage, ToolResultContent, ToolResultContentBlock,
+    AnthropicDelta, AnthropicErrorBody, AnthropicErrorResponse, AnthropicImageSource,
+    AnthropicMessageContent, AnthropicMessageDeltaBody, AnthropicMessageResponse,
+    AnthropicResponseContentBlock, AnthropicRole, AnthropicStopReason, AnthropicStreamEvent,
+    AnthropicToolChoice, AnthropicToolChoiceMode, AnthropicUsage, ToolResultContent,
+    ToolResultContentBlock,
 };
 use futures::{Stream, StreamExt};
 use serde_json::{Map, Value, json};
-use tokio::sync::{Semaphore, mpsc};
+use tokio::sync::{Semaphore, mpsc, oneshot};
 
 use super::app::AppState;
 use super::guard::AbortGuard;
 use super::openai::{
     SamplingDefaults, chat_event_stream, chat_sampling, chat_tools, dynamo_tool_choice,
-    prepare_chat_request_with_kwargs, reasoning_for_prompt, submit_generation, unary_chat,
-    unix_seconds_u32,
+    prepare_chat_with_media, reasoning_for_prompt, submit_generation, unary_chat, unix_seconds_u32,
 };
+use crate::message::finish_reason::{FinishReason, Matched};
 use crate::message::ids::Rid;
-use crate::message::request::GenerateRequest;
+use crate::message::request::{GenerateRequest, MmWorkItem};
 use crate::message::response::ResponseItem;
+use crate::multi_modality::worker::ContextSlot;
 
 /// Concurrency bound on the count route's blocking tokenizer encode, shared by
 /// every request one mounted router serves. Two uses more than one core while
@@ -246,6 +213,7 @@ async fn messages(
 
 async fn count_tokens(
     Extension(counts): Extension<Arc<Semaphore>>,
+    mm_context: Option<Extension<ContextSlot>>,
     State(state): State<Arc<AppState>>,
     body: Result<Json<Value>, JsonRejection>,
 ) -> Response {
@@ -263,7 +231,7 @@ async fn count_tokens(
         Ok(request) => request,
         Err(failure) => return failure.respond(),
     };
-    match count(&state, &counts, &request).await {
+    match count(&state, &counts, &request, mm_context.map(|slot| slot.0)).await {
         Ok(response) => Json(response).into_response(),
         Err(failure) => failure.respond(),
     }
@@ -362,15 +330,27 @@ fn reject_input(raw: &Value) -> Result<(), Failure> {
                     if !SUPPORTED_BLOCKS.contains(&kind) {
                         return Err(unsupported(kind));
                     }
+                    if matches!(kind, "image" | "tool_result") && message["role"] != "user" {
+                        return Err(Failure::invalid(format!("{kind} requires a user turn")));
+                    }
                     if kind != "tool_result" {
                         continue;
                     }
+                    check_flag(part, "is_error")?;
                     match part.get("content") {
                         None | Some(Value::Null) | Some(Value::String(_)) => {}
                         Some(Value::Array(nested)) => {
                             for item in nested {
-                                if item.get("type").and_then(Value::as_str) != Some("text") {
-                                    return Err(unsupported(part_kind(item)));
+                                // A malformed part otherwise makes Dynamo's entire optional
+                                // tool_result.content disappear, including any adjacent text.
+                                match part_kind(item) {
+                                    "text" if item["text"].is_string() => {}
+                                    "image"
+                                        if item["source"]["type"] == "base64"
+                                            && item["source"]["media_type"].is_string()
+                                            && item["source"]["data"].is_string() => {}
+                                    "tool_reference" => {}
+                                    kind => return Err(unsupported(kind)),
                                 }
                             }
                         }
@@ -392,6 +372,8 @@ fn reject_input(raw: &Value) -> Result<(), Failure> {
         .into_iter()
         .flatten()
     {
+        check_flag(tool, "defer_loading")?;
+        check_flag(tool, "strict")?;
         // A local tool is one whose type is absent, null or `custom`. Any other
         // type names a tool the provider implements (search, fetch, computer,
         // bash, a text editor, …), which nothing here can invoke: forwarded as an
@@ -407,6 +389,16 @@ fn reject_input(raw: &Value) -> Result<(), Failure> {
                 )));
             }
         }
+    }
+    Ok(())
+}
+
+fn check_flag(object: &Value, key: &str) -> Result<(), Failure> {
+    if object
+        .get(key)
+        .is_some_and(|v| !v.is_null() && !v.is_boolean())
+    {
+        return Err(Failure::invalid(format!("{key} must be a boolean")));
     }
     Ok(())
 }
@@ -445,7 +437,8 @@ fn accommodate_thinking(raw: &mut Value) {
 /// Block types the message walk accepts. Anything else is named back to the
 /// client rather than dropped; `redacted_thinking` gets as far as here and is
 /// refused where the history is read, so the message says what is wrong with it.
-const SUPPORTED_BLOCKS: [&str; 5] = [
+const SUPPORTED_BLOCKS: [&str; 6] = [
+    "image",
     "text",
     "tool_use",
     "tool_result",
@@ -500,6 +493,7 @@ fn translate(
     }
 
     let mut messages: Vec<Value> = Vec::new();
+    let mut references = HashSet::new();
     // The top-level `system` becomes the leading system turn; an inline system
     // turn stays WHERE the client put it. The maintained Flash-Next template
     // renders a mid-conversation system message (Python's inline-system probe
@@ -573,6 +567,7 @@ fn translate(
                 AnthropicContentBlock::Text { text, .. } => {
                     parts.push(json!({"type": "text", "text": text}));
                 }
+                AnthropicContentBlock::Image { source } => parts.push(image_part(source)?),
                 AnthropicContentBlock::ToolUse {
                     id, name, input, ..
                 } => {
@@ -588,24 +583,17 @@ fn translate(
                 AnthropicContentBlock::ToolResult {
                     tool_use_id,
                     content,
+                    is_error,
                     ..
                 } => {
-                    let text = tool_result_text(content)?;
-                    if role == "user" {
-                        // Flush what came before, so the wire order stays
-                        // user(pre) → tool → user(post).
-                        flush_parts(&mut messages, &mut parts);
-                        messages.push(json!({
-                            "role": "tool",
-                            "tool_call_id": tool_use_id,
-                            "content": text,
-                        }));
-                    } else {
-                        parts.push(json!({
-                            "type": "text",
-                            "text": format!("Tool result: {text}"),
-                        }));
-                    }
+                    flush_parts(&mut messages, &mut parts);
+                    let result =
+                        tool_result_content(content, is_error.unwrap_or(false), &mut references)?;
+                    messages.push(json!({
+                        "role": "tool",
+                        "tool_call_id": tool_use_id,
+                        "content": result,
+                    }));
                 }
                 // Everything else was named back by the raw-body walk before the
                 // typed read; reaching here means a shape it does not model.
@@ -630,6 +618,7 @@ fn translate(
         // A user turn made only of tool results is already out, as tool messages.
     }
 
+    order_tool_results(&mut messages)?;
     let mut body = json!({
         "messages": messages,
         "model": request.model,
@@ -645,7 +634,7 @@ fn translate(
     if let Some(stop) = &request.stop_sequences {
         body["stop"] = json!(stop);
     }
-    let tools = convert_tools(request, raw)?;
+    let tools = convert_tools(request, raw, references)?;
     let has_tools = !tools.is_empty();
     if has_tools {
         body["tools"] = Value::Array(tools.clone());
@@ -655,6 +644,8 @@ fn translate(
     } else if has_tools {
         body["tool_choice"] = json!("auto");
     }
+
+    apply_output_format(&mut body, raw, has_tools)?;
 
     // Claude 4.7 `output_config`: `effort` rides the OpenAI `reasoning_effort`
     // field the Chat route already resolves, so `xhigh` stays `xhigh` rather
@@ -756,8 +747,8 @@ fn apply_tool_choice(
 }
 
 /// The `thinking` switch, as the template kwargs the Chat route already takes
-/// for its own Anthropic-style `reasoning` dict. The budget and `display` are
-/// accepted and not enforced, as Python's `apply_reasoning_enabled` does.
+/// for its own Anthropic-style `reasoning` dict. Display controls the wire
+/// only, so hiding reasoning cannot change the rendered prompt or its count.
 fn thinking_kwargs(
     state: &AppState,
     request: &AnthropicCreateMessageRequest,
@@ -803,15 +794,15 @@ fn thinking_kwargs(
             )));
         }
     };
-    if raw
-        .get("thinking")
-        .and_then(|thinking| thinking.get("display"))
-        .and_then(Value::as_str)
-        == Some("omitted")
+    if !raw["thinking"]["display"].is_null()
+        && !matches!(
+            raw["thinking"]["display"].as_str(),
+            Some("omitted" | "summarized")
+        )
     {
-        tracing::warn!(
-            "Anthropic thinking.display='omitted' is accepted but reasoning text is still emitted"
-        );
+        return Err(Failure::invalid(
+            "thinking.display must be omitted or summarized",
+        ));
     }
     if enabled && state.server_args.reasoning_parser.is_none() {
         return Err(Failure::invalid(
@@ -842,61 +833,122 @@ fn thinking_history(blocks: &[AnthropicContentBlock]) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("\n"))
 }
 
-/// Python's `_convert_tool_result_content`, bounded to the text this slice
-/// renders: every part of a tool result must be text, or the request is refused
-/// rather than answered with the media quietly missing.
-fn tool_result_text(content: &Option<ToolResultContent>) -> Result<String, Failure> {
-    Ok(match content {
-        None => String::new(),
-        Some(ToolResultContent::Text(text)) => text.clone(),
+fn image_part(source: &AnthropicImageSource) -> Result<Value, Failure> {
+    if source.source_type != "base64"
+        || !matches!(source.media_type.as_str(), "image/png" | "image/jpeg")
+        || source.data.is_empty()
+    {
+        return Err(Failure::invalid(
+            "image requires inline base64 PNG or JPEG data",
+        ));
+    }
+    Ok(json!({"type":"image_url", "image_url":{
+        "url":format!("data:{};base64,{}", source.media_type, source.data)
+    }}))
+}
+
+/// Keep Python's space join for text-only results. Mixed results stay ordered
+/// parts so the renderer, image-slot mask and worker see the same image order.
+fn tool_result_content(
+    content: &Option<ToolResultContent>,
+    is_error: bool,
+    references: &mut HashSet<String>,
+) -> Result<Value, Failure> {
+    let mut parts = Vec::new();
+    if is_error {
+        parts.push(json!({"type":"text", "text":"Tool error:"}));
+    }
+    match content {
+        None => {}
+        Some(ToolResultContent::Text(text)) => parts.push(json!({"type":"text","text":text})),
         Some(ToolResultContent::Blocks(blocks)) => {
-            let mut parts = Vec::new();
             for block in blocks {
                 match block {
                     ToolResultContentBlock::Text { text } if !text.is_empty() => {
-                        parts.push(text.clone());
+                        parts.push(json!({"type":"text","text":text}));
                     }
                     ToolResultContentBlock::Text { .. } => {}
-                    ToolResultContentBlock::Image { .. } => {
-                        return Err(unsupported("image content"));
+                    ToolResultContentBlock::Image { source } => parts.push(image_part(source)?),
+                    ToolResultContentBlock::Other(item) if part_kind(item) == "tool_reference" => {
+                        let name = item
+                            .get("tool_name")
+                            .or_else(|| item.get("name"))
+                            .and_then(Value::as_str)
+                            .filter(|name| !name.is_empty())
+                            .ok_or_else(|| {
+                                Failure::invalid("tool_reference.tool_name is required")
+                            })?;
+                        references.insert(name.to_owned());
+                        // Froggeric has no native tool_reference block. Use the
+                        // Python fallback here and expose the schema in tools.
+                        parts.push(json!({"type":"text","text":format!("Tool reference: {name}")}));
                     }
-                    ToolResultContentBlock::Other(value) => {
-                        return Err(unsupported(
-                            value
-                                .get("type")
-                                .and_then(Value::as_str)
-                                .unwrap_or("unknown block"),
-                        ));
+                    ToolResultContentBlock::Other(item) => {
+                        return Err(unsupported(part_kind(item)));
                     }
                 }
             }
-            // Python's `normalize_tool_content` flattens an all-text tool result
-            // with a space between the parts, so the prompt the model is shown
-            // matches this one only if this side agrees on the joiner.
-            parts.join(" ")
         }
-    })
+    }
+    if parts.iter().all(|part| part["type"] == "text") {
+        let text = parts
+            .iter()
+            .filter_map(|part| part["text"].as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        return Ok(Value::String(text));
+    }
+    Ok(Value::Array(parts))
 }
 
-/// The request's custom tools as OpenAI function tools. Anthropic's server-side
-/// built-ins have no client schema (Anthropic implements them), so they are
-/// skipped with a visible log, as Python does.
+/// The served template renders parallel replies by position and omits both
+/// sets of IDs. Bind each reply to the matching call before that information
+/// disappears. Move whole messages so errors and images follow their call.
+fn order_tool_results(messages: &mut [Value]) -> Result<(), Failure> {
+    let mut remaining = messages;
+    while let Some((message, tail)) = remaining.split_first_mut() {
+        remaining = tail;
+        let Some(calls) = message["tool_calls"].as_array() else {
+            continue;
+        };
+        if calls.len() < 2 {
+            continue;
+        }
+        let positions: HashMap<_, _> = calls
+            .iter()
+            .enumerate()
+            .map(|(i, call)| (call["id"].as_str().unwrap_or_default(), i))
+            .collect();
+        let count = remaining.iter().take_while(|m| m["role"] == "tool").count();
+        let results = &mut remaining[..count];
+        let mut seen = HashSet::new();
+        if positions.len() != calls.len()
+            || count != calls.len()
+            || results.iter().any(|result| {
+                let id = result["tool_call_id"].as_str().unwrap_or_default();
+                !positions.contains_key(id) || !seen.insert(id)
+            })
+        {
+            return Err(Failure::invalid(
+                "parallel tool_use blocks require one matching tool_result per ID",
+            ));
+        }
+        results
+            .sort_by_key(|result| positions[result["tool_call_id"].as_str().unwrap_or_default()]);
+    }
+    Ok(())
+}
+
+/// Only discovered client tools enter the template and sampling grammar.
+/// A named choice is itself an explicit selection of the named tool.
 fn convert_tools(
     request: &AnthropicCreateMessageRequest,
     raw: &Value,
+    mut references: HashSet<String>,
 ) -> Result<Vec<Value>, Failure> {
-    // `defer_loading` never reaches the typed tool, so it is read off the raw
-    // body: a deferred tool stays out of the prompt's tool declarations until a
-    // `tool_reference` pulls it, and this slice renders neither.
-    if raw
-        .get("tools")
-        .and_then(Value::as_array)
-        .is_some_and(|tools| tools.iter().any(is_deferred))
-    {
-        return Err(unsupported("tools[].defer_loading"));
-    }
     let mut tools = Vec::new();
-    for tool in request.tools.iter().flatten() {
+    for (index, tool) in request.tools.iter().flatten().enumerate() {
+        let settings = &raw["tools"][index];
         let Some(mut schema) = tool.input_schema.clone() else {
             return Err(Failure::invalid("tools[].input_schema is required"));
         };
@@ -906,22 +958,62 @@ fn convert_tools(
         object
             .entry("type")
             .or_insert_with(|| Value::String("object".into()));
-        tools.push(json!({
+        let referenced = references.remove(&tool.name);
+        if settings["defer_loading"] == true
+            && !referenced
+            && !(raw["tool_choice"]["type"] == "tool" && raw["tool_choice"]["name"] == tool.name)
+        {
+            continue;
+        }
+        let mut declaration = json!({
             "type": "function",
             "function": {
                 "name": tool.name,
                 "description": tool.description.clone().unwrap_or_default(),
                 "parameters": schema,
             },
-        }));
+        });
+        if let Some(strict) = settings["strict"].as_bool() {
+            declaration["function"]["strict"] = json!(strict);
+        }
+        tools.push(declaration);
+    }
+    if let Some(name) = references.into_iter().next() {
+        return Err(Failure::invalid(format!(
+            "tool_reference names undeclared tool {name:?}"
+        )));
     }
     Ok(tools)
 }
 
-fn is_deferred(tool: &Value) -> bool {
-    let deferred =
-        |value: &Value| value.get("defer_loading").and_then(Value::as_bool) == Some(true);
-    deferred(tool) || tool.get("function").is_some_and(deferred)
+fn apply_output_format(body: &mut Value, raw: &Value, has_tools: bool) -> Result<(), Failure> {
+    if !raw["output_config"].is_null() && !raw["output_config"].is_object() {
+        return Err(Failure::invalid("output_config must be an object"));
+    }
+    let current = raw["output_config"].get("format").filter(|v| !v.is_null());
+    let legacy = raw.get("output_format").filter(|v| !v.is_null());
+    if current.is_some() && legacy.is_some() {
+        return Err(Failure::invalid(
+            "specify only one of output_config.format and output_format",
+        ));
+    }
+    let Some(format) = current.or(legacy) else {
+        return Ok(());
+    };
+    if format["type"] != "json_schema" || !format["schema"].is_object() {
+        return Err(Failure::invalid(
+            "output_config.format requires type json_schema and a schema object",
+        ));
+    }
+    // The scheduler chooses one grammar. A tool constraint could otherwise
+    // silently replace the response schema, or the reverse.
+    if has_tools && body["tool_choice"] != "none" {
+        return Err(unsupported("output_config.format with active tools"));
+    }
+    body["response_format"] = json!({"type":"json_schema","json_schema":{
+        "name":"response","schema":format["schema"],"strict":true
+    }});
+    Ok(())
 }
 
 fn unsupported(what: &str) -> Failure {
@@ -977,8 +1069,15 @@ fn new_tool_id() -> String {
 // Render, submit, reply
 // ---------------------------------------------------------------------------
 
+/// Values from the request that the shared generation path cannot infer.
+struct ReplyOptions {
+    omit_thinking: bool,
+    stop_sequences: Vec<String>,
+}
+
 /// One submitted turn and what its reply shaping needs.
 struct Turn {
+    options: ReplyOptions,
     id: String,
     model: String,
     created: u32,
@@ -1009,8 +1108,8 @@ async fn run(state: &AppState, decoded: &Decoded, stream: bool) -> Result<Turn, 
         raw_tools,
         top_k,
     } = translate(state, &decoded.request, decoded)?;
-    let prepared = prepare_chat_request_with_kwargs(state, chat, kwargs, raw_tools).await;
-    let (chat, prompt) = match prepared {
+    let prepared = prepare_chat_with_media(state, chat, kwargs, raw_tools);
+    let (chat, prompt, mm) = match prepared {
         Ok(prepared) => prepared,
         Err(response) => return Err(Failure::from_openai(response).await),
     };
@@ -1038,6 +1137,13 @@ async fn run(state: &AppState, decoded: &Decoded, stream: bool) -> Result<Turn, 
         &state.server_args,
     )
     .map_err(Failure::invalid)?;
+    if tools_enabled
+        && tools.iter().flatten().any(|tool| tool.strict == Some(true))
+        && sampling.structural_tag.is_none()
+        && sampling.json_schema.is_none()
+    {
+        return Err(unsupported("strict tools without a tool grammar"));
+    }
     let uses_tool_call_structural_tag = sampling.structural_tag.is_some();
     let parallel_tool_calls = chat.parallel_tool_calls.unwrap_or(true);
     let tool_choice = chat.tool_choice.clone();
@@ -1047,6 +1153,7 @@ async fn run(state: &AppState, decoded: &Decoded, stream: bool) -> Result<Turn, 
     let native = GenerateRequest {
         rid: rid.clone(),
         text: Some(prompt),
+        mm,
         // The rendered template owns its special tokens (the chat rule).
         skip_special_tokens: true,
         require_reasoning,
@@ -1064,6 +1171,10 @@ async fn run(state: &AppState, decoded: &Decoded, stream: bool) -> Result<Turn, 
         Err(response) => return Err(Failure::from_openai(response).await),
     };
     Ok(Turn {
+        options: ReplyOptions {
+            omit_thinking: decoded.raw["thinking"]["display"] == "omitted",
+            stop_sequences: decoded.request.stop_sequences.clone().unwrap_or_default(),
+        },
         id,
         model,
         created: unix_seconds_u32(),
@@ -1084,7 +1195,7 @@ impl Turn {
     /// The unary reply: the chat route's own fold, restated as an Anthropic
     /// message — trace block, then text, then one `tool_use` block per call.
     async fn unary(self) -> Response {
-        let response = unary_chat(
+        let mut response = unary_chat(
             vec![(0usize, self.rid, self.rx)],
             self.guard,
             self.id.clone(),
@@ -1105,6 +1216,7 @@ impl Turn {
         if !response.status().is_success() {
             return Failure::from_openai(response).await.respond();
         }
+        let native = response.extensions_mut().remove::<FinishReason>();
         // No limit of this adapter's own: this is the server's OWN successful
         // chat reply being read back, and a long answer is not a reason to answer
         // 500. `Limited` grows as frames arrive, so the bound is a formality, and
@@ -1116,13 +1228,21 @@ impl Turn {
             return Failure::from_status(StatusCode::INTERNAL_SERVER_ERROR, "unreadable reply")
                 .respond();
         };
-        Json(convert_message(&chat, &self.id, &self.model)).into_response()
+        Json(convert_message(
+            &chat,
+            &self.id,
+            &self.model,
+            &self.options,
+            native.as_ref(),
+        ))
+        .into_response()
     }
 
     /// The streamed reply: the chat chunk stream re-shaped into the Anthropic
     /// event sequence. A failure after the first event rides the stream as an
     /// `error` event, and the sequence still closes.
     fn events(self) -> impl Stream<Item = AnthropicStreamEvent> + Send + 'static {
+        let (tx, rx) = oneshot::channel::<FinishReason>();
         let chunks = chat_event_stream(
             vec![(0usize, self.rid, self.rx)],
             self.guard,
@@ -1144,12 +1264,10 @@ impl Turn {
             self.uses_tool_call_structural_tag,
             self.parallel_tool_calls,
             None,
-            // The chat wire's own finish reason is the source of the Anthropic
-            // stop reason (as in Python), so no termination side channel.
-            None,
+            Some(tx.into()),
             self.report_prompt_cache,
         );
-        anthropic_events(chunks, self.id, self.model)
+        anthropic_events(chunks, self.id, self.model, self.options, rx)
     }
 }
 
@@ -1185,25 +1303,40 @@ fn usage_from_chat(usage: Option<&Value>, force_zero_output: bool) -> AnthropicU
     }
 }
 
-/// Python's `STOP_REASON_MAP`; anything else reports `end_turn`, with the
-/// unmapped value in the log so the signal is not lost.
-fn stop_reason(finish: Option<&str>) -> AnthropicStopReason {
-    match finish {
-        Some("length") => AnthropicStopReason::MaxTokens,
-        Some("tool_calls") => AnthropicStopReason::ToolUse,
-        Some("stop") | None => AnthropicStopReason::EndTurn,
-        Some(other) => {
-            tracing::warn!(
-                finish_reason = other,
-                "unmapped OpenAI finish_reason; defaulting to end_turn"
-            );
-            AnthropicStopReason::EndTurn
+impl ReplyOptions {
+    /// A tool parser may recover a call even from a truncated response. Keep
+    /// the native cap and explicit client stops ahead of Chat's tool_calls.
+    /// Template stops and EOS tokens retain the ordinary Chat interpretation.
+    fn stop(
+        &self,
+        finish: Option<&str>,
+        native: Option<&FinishReason>,
+    ) -> (AnthropicStopReason, Option<String>) {
+        if native.and_then(FinishReason::kind_name) == Some("length") || finish == Some("length") {
+            return (AnthropicStopReason::MaxTokens, None);
         }
+        if let Some(Matched::Str(sequence)) = native.and_then(FinishReason::matched)
+            && self.stop_sequences.contains(sequence)
+        {
+            return (AnthropicStopReason::StopSequence, Some(sequence.clone()));
+        }
+        let reason = if finish == Some("tool_calls") {
+            AnthropicStopReason::ToolUse
+        } else {
+            AnthropicStopReason::EndTurn
+        };
+        (reason, None)
     }
 }
 
 /// Python's `_convert_response`.
-fn convert_message(chat: &Value, id: &str, model: &str) -> AnthropicMessageResponse {
+fn convert_message(
+    chat: &Value,
+    id: &str,
+    model: &str,
+    options: &ReplyOptions,
+    native: Option<&FinishReason>,
+) -> AnthropicMessageResponse {
     let choice = chat.get("choices").and_then(|choices| choices.get(0));
     let message = choice.and_then(|choice| choice.get("message"));
     let mut content = Vec::new();
@@ -1211,7 +1344,7 @@ fn convert_message(chat: &Value, id: &str, model: &str) -> AnthropicMessageRespo
         .and_then(|message| message.get("reasoning_content"))
         .and_then(Value::as_str)
         .unwrap_or_default();
-    if !reasoning.is_empty() {
+    if !options.omit_thinking && !reasoning.is_empty() {
         content.push(thinking_block(reasoning));
     }
     let text = match message.and_then(|message| message.get("content")) {
@@ -1261,18 +1394,16 @@ fn convert_message(chat: &Value, id: &str, model: &str) -> AnthropicMessageRespo
             citations: None,
         });
     }
+    let finish = choice.and_then(|choice| choice["finish_reason"].as_str());
+    let (reason, stop_sequence) = options.stop(finish, native);
     AnthropicMessageResponse {
         id: id.to_owned(),
         object_type: "message".to_string(),
         role: "assistant".to_string(),
         content,
         model: model.to_owned(),
-        stop_reason: Some(stop_reason(
-            choice
-                .and_then(|choice| choice.get("finish_reason"))
-                .and_then(Value::as_str),
-        )),
-        stop_sequence: None,
+        stop_reason: Some(reason),
+        stop_sequence,
         usage: usage_from_chat(chat.get("usage"), false),
     }
 }
@@ -1302,6 +1433,7 @@ async fn count(
     state: &AppState,
     counts: &Arc<Semaphore>,
     decoded: &Decoded,
+    mm_context: Option<ContextSlot>,
 ) -> Result<AnthropicCountTokensResponse, Failure> {
     let Some(tokenizer) = state.tokenizer.as_ref() else {
         // `skip_tokenizer_init` already disabled chat, so this is the refusal
@@ -1327,14 +1459,38 @@ async fn count(
         .acquire_owned()
         .await
         .expect("the count semaphore is never closed");
-    let prepared = prepare_chat_request_with_kwargs(state, chat, kwargs, raw_tools).await;
-    let (_chat, prompt) = match prepared {
+    let prepared = prepare_chat_with_media(state, chat, kwargs, raw_tools);
+    let (_chat, prompt, mm) = match prepared {
         Ok(prepared) => prepared,
         Err(response) => return Err(Failure::from_openai(response).await),
     };
     let tokenizer = tokenizer.clone();
     let counted = tokio::task::spawn_blocking(move || {
         let _permit = permit;
+        if let Some(mm) = mm {
+            let Some(context) = mm_context
+                .as_ref()
+                .and_then(|slot| slot.get())
+                .and_then(std::sync::Weak::upgrade)
+            else {
+                return Err(Failure::invalid(
+                    "count_tokens requires a ready image processor for images",
+                ));
+            };
+            // The adapter accepts inline images only. The worker's output is
+            // already the final token sequence, including any automatic prefix.
+            let output = context
+                .preprocess(MmWorkItem {
+                    text: Some(prompt),
+                    image_data: mm.image_data,
+                    image_slots: mm.image_slots,
+                    ..Default::default()
+                })
+                .map_err(Failure::invalid)?;
+            return Ok(AnthropicCountTokensResponse {
+                input_tokens: u32::try_from(output.input_ids.len()).unwrap_or(u32::MAX),
+            });
+        }
         let ids = tokenizer.encode(&prompt).map_err(|error| {
             let status =
                 StatusCode::from_u16(error.http_status()).unwrap_or(StatusCode::BAD_REQUEST);
@@ -1394,6 +1550,7 @@ fn sse_event(event: &AnthropicStreamEvent) -> Event {
 
 /// The state of one streamed message: Python's closure variables.
 struct StreamState {
+    options: ReplyOptions,
     id: String,
     model: String,
     index: u32,
@@ -1488,7 +1645,7 @@ impl StreamState {
     }
 
     /// The `[DONE]` handling: close, then `message_delta` and `message_stop`.
-    fn finish(&mut self) -> Vec<AnthropicStreamEvent> {
+    fn finish(&mut self, native: Option<&FinishReason>) -> Vec<AnthropicStreamEvent> {
         let mut events = self.ensure_started(None);
         if !self.had_content && self.finish_reason.is_none() {
             // The backend dropped the stream silently: say so, rather than
@@ -1504,10 +1661,11 @@ impl StreamState {
             return events;
         }
         events.extend(self.close_block());
+        let (reason, stop_sequence) = self.options.stop(self.finish_reason.as_deref(), native);
         events.push(AnthropicStreamEvent::MessageDelta {
             delta: AnthropicMessageDeltaBody {
-                stop_reason: Some(stop_reason(self.finish_reason.as_deref())),
-                stop_sequence: None,
+                stop_reason: Some(reason),
+                stop_sequence,
             },
             usage: self
                 .final_usage
@@ -1551,7 +1709,7 @@ impl StreamState {
         let reasoning = delta
             .and_then(|delta| delta.get("reasoning_content"))
             .and_then(Value::as_str)
-            .filter(|text| !text.is_empty());
+            .filter(|text| !self.options.omit_thinking && !text.is_empty());
         let calls = delta
             .and_then(|delta| delta.get("tool_calls"))
             .and_then(Value::as_array);
@@ -1647,9 +1805,12 @@ fn anthropic_events(
     chunks: impl Stream<Item = String> + Send + 'static,
     id: String,
     model: String,
+    options: ReplyOptions,
+    mut termination: oneshot::Receiver<FinishReason>,
 ) -> impl Stream<Item = AnthropicStreamEvent> + Send + 'static {
     async_stream::stream! {
         let mut state = StreamState {
+            options,
             id,
             model,
             index: 0,
@@ -1662,7 +1823,10 @@ fn anthropic_events(
         futures::pin_mut!(chunks);
         while let Some(frame) = chunks.next().await {
             if frame == "[DONE]" {
-                for event in state.finish() {
+                // The shared producer sent this before yielding the terminal
+                // frame. A missing reason must never block a closing stream.
+                let native = termination.try_recv().ok();
+                for event in state.finish(native.as_ref()) {
                     yield event;
                 }
                 continue;

@@ -14,7 +14,7 @@ use axum::{
     },
     routing::post,
 };
-use dynamo_parsers::tool_calling::jail::{Annotated, apply_tool_calling_jail};
+use dynamo_parsers::tool_calling::jail::Annotated;
 use dynamo_parsers::{ToolChoice as DynamoToolChoice, ToolDefinition};
 use dynamo_protocols::types::{
     ChatChoice, ChatChoiceLogprobs, ChatChoiceStream, ChatCompletionMessageContent,
@@ -35,14 +35,15 @@ use super::super::guard::AbortGuard;
 use super::completions::completion_usage;
 use super::reasoning::{QWEN3_PROMPT_OPENED, ReasoningStreamSplitter, split_reasoning_unary};
 use super::tools::{
-    apply_tool_constraint, chat_delta, chat_finish_reason, dynamo_parser_name, dynamo_tool_choice,
-    parse_chat_tool_calls,
+    apply_tool_calling_jail, apply_tool_constraint, chat_delta, chat_finish_reason,
+    dynamo_parser_name, dynamo_tool_choice, parse_chat_tool_calls,
 };
 use super::{
     AppState, ChatFormatter, add_sglang_usage_reasoning, collect_output, contains_media,
     error_payload, indexed_decode_stream, openai_error, submit_generation, unix_seconds_u32,
 };
 use crate::message::config::{DefaultSamplingParams, ServerArgs};
+use crate::message::finish_reason::{FinishReason, Matched};
 use crate::message::ids::Rid;
 use crate::message::request::{GenerateRequest, HeapBytes, MmData, check_broadcast_budget};
 use crate::message::response::{ChunkExtras, ResponseItem};
@@ -201,42 +202,6 @@ async fn chat_completions(
     if request.messages.is_empty() {
         return openai_error(StatusCode::BAD_REQUEST, "messages cannot be empty", false);
     }
-    // Media parts become the ordered image sources of the native MM pipeline
-    // below. Anything this route cannot hand to that pipeline — video, audio,
-    // file, a URL that would need a fetch, media outside a user turn — is a 400
-    // here, so the chat path never issues an I/O request.
-    let messages = match serde_json::to_value(&request.messages) {
-        Ok(messages) => messages,
-        Err(error) => {
-            return openai_error(StatusCode::BAD_REQUEST, error.to_string(), false);
-        }
-    };
-    let images = match chat_image_data(&messages) {
-        Ok(images) => images,
-        Err(message) => return openai_error(StatusCode::BAD_REQUEST, message, false),
-    };
-    // The pipeline's own per-request item budget: the same borrowed constant the
-    // native prefetch layer charges (`api_server::prefetch`), applied here so an
-    // over-budget request is a 400 before the render, before any choice is
-    // submitted and before the stream opens — not an MM worker error holding 65
-    // decoded images.
-    if images.len() > MAX_ITEMS_PER_REQUEST {
-        return openai_error(
-            StatusCode::BAD_REQUEST,
-            format!("multimodal request exceeds {MAX_ITEMS_PER_REQUEST} media items"),
-            false,
-        );
-    }
-    // The MM Encoding branch runs only for a multimodal model
-    // (`to_scheduler`'s `mm.enabled`), which would otherwise ignore `image_data`
-    // and answer from a prompt still holding its placeholders: reject here.
-    if !images.is_empty() && !state.server_args.model_is_multimodal() {
-        return openai_error(
-            StatusCode::BAD_REQUEST,
-            "image content requires a multimodal model",
-            false,
-        );
-    }
     if request.n == Some(0) {
         return openai_error(StatusCode::BAD_REQUEST, "n must be at least 1", false);
     }
@@ -290,12 +255,17 @@ async fn chat_completions(
     let tools = chat_tools(&request);
     let tools_slice = tools.as_deref().unwrap_or_default();
 
-    let (request, prompt, image_slots) = match render_chat_request(
+    let RenderedChat {
+        request,
+        prompt,
+        image_data,
+        image_slots,
+    } = match render_chat_request(
         &state,
         request,
         request_template_kwargs,
         raw_tools,
-        images.len(),
+        ImageRoles::User,
     ) {
         Ok(prepared) => prepared,
         Err(response) => return response,
@@ -334,7 +304,6 @@ async fn chat_completions(
     // Every choice carries its own copy of the media, so this is a broadcast and
     // pays the native path's clone budget — `n == 1` is not a broadcast and is
     // never charged. Checked once, before the first submission.
-    let image_data = chat_image_payload(&images);
     if let Some(image_data) = image_data.as_ref()
         && let Err(error) = check_broadcast_budget(image_data.heap_bytes(), n, "image_data")
     {
@@ -390,7 +359,7 @@ async fn chat_completions(
             // request enters the pipeline through the one door that exists.
             mm: image_data
                 .as_ref()
-                .map(|data| chat_mm(data, image_slots.as_deref())),
+                .map(|data| chat_mm(data.clone(), image_slots.clone())),
             sampling_params: sampling.clone(),
             stream,
             require_reasoning,
@@ -453,23 +422,30 @@ async fn chat_completions(
     }
 }
 
+/// Chat Completions accepts user images. The Responses and Anthropic
+/// adapters also translate image observations returned by tools.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ImageRoles {
+    User,
+    UserAndTool,
+}
+
 /// Ordered in-memory image sources of an OpenAI chat request, ready for
 /// `GenerateRequest::mm.image_data` (the native `/generate` MM pipeline takes
 /// `data:` URLs as plain strings).
 ///
 /// Takes the serialized `messages` so the walk is the same one
 /// [`super::contains_media`] already performs, and so a caller can pass either
-/// the parsed request or raw JSON. Only `image_url` parts of `user` messages are
-/// accepted, and only as inline `data:` URLs of PNG/JPEG bytes: every other
-/// media kind, every other role and every URL scheme that would need a fetch is
-/// an explicit error, so nothing here ever touches the network or the disk.
+/// the parsed request or raw JSON. Only image parts of the permitted roles are
+/// accepted, and only as inline `data:` URLs of PNG/JPEG bytes. No image
+/// can trigger a fetch from the network or disk.
 /// The route checks only the declared content type; the worker decodes the
 /// actual bytes and applies its own format policy.
 ///
 /// The order of the returned sources is the order the chat template emits its
 /// image placeholders (message order, then part order), which is
 /// what the MM worker's placeholder expansion requires.
-pub(super) fn chat_image_data(messages: &serde_json::Value) -> Result<Vec<String>, String> {
+fn chat_image_data(messages: &Value, roles: ImageRoles) -> Result<Vec<String>, String> {
     let mut images = Vec::new();
     // Text-only turns — every request this endpoint served before images — take
     // the same cheap walk `contains_media` already performed.
@@ -482,10 +458,7 @@ pub(super) fn chat_image_data(messages: &serde_json::Value) -> Result<Vec<String
             // A string (or absent) content carries no media.
             _ => continue,
         };
-        // Media outside a user turn has no place in the rendered prompt for the
-        // vision encoder to bind to (the Froggeric template raises for system
-        // images outright), so it stays rejected.
-        let user = message.get("role").and_then(serde_json::Value::as_str) == Some("user");
+        let role = message.get("role").and_then(Value::as_str);
         for part in parts {
             let Some(part) = part.as_object() else {
                 continue;
@@ -510,8 +483,14 @@ pub(super) fn chat_image_data(messages: &serde_json::Value) -> Result<Vec<String
                 // other part all land here: this pipeline has one media kind.
                 return Err(format!("{kind} message content is not supported"));
             }
-            if !user {
-                return Err("images are only supported in user messages".to_string());
+            if role != Some("user") && !(roles == ImageRoles::UserAndTool && role == Some("tool")) {
+                return Err(match roles {
+                    ImageRoles::User => "images are only supported in user messages",
+                    ImageRoles::UserAndTool => {
+                        "images are only supported in user messages and tool results"
+                    }
+                }
+                .into());
             }
             let url = part
                 .get("image_url")
@@ -553,37 +532,50 @@ pub(super) fn is_inline_image_data_url(url: &str) -> bool {
 /// of a text-only stand-in and the request reaches the scheduler with its media
 /// attached. Packed once per request; each choice takes its own copy, exactly as
 /// `into_requests` broadcasts one scalar `image_data` across a batch.
-fn chat_image_payload(images: &[String]) -> Option<rmpv::Value> {
-    (!images.is_empty()).then(|| {
-        rmpv::Value::Array(
-            images
-                .iter()
-                .map(|url| rmpv::Value::from(url.as_str()))
-                .collect(),
-        )
-    })
+fn chat_image_payload(images: Vec<String>) -> Option<rmpv::Value> {
+    (!images.is_empty())
+        .then(|| rmpv::Value::Array(images.into_iter().map(rmpv::Value::from).collect()))
 }
 
-/// One choice's copy of the packed sources — a text request's `mm` stays `None`,
-/// exactly as it was before images.
-fn chat_mm(image_data: &rmpv::Value, image_slots: Option<&[bool]>) -> Box<MmData> {
+/// One choice's packed sources. A text request keeps `mm` unset.
+fn chat_mm(image_data: rmpv::Value, image_slots: Option<Vec<bool>>) -> Box<MmData> {
     Box::new(MmData {
-        image_data: Some(image_data.clone()),
-        image_slots: image_slots.map(<[bool]>::to_vec),
+        image_data: Some(image_data),
+        image_slots,
         ..Default::default()
     })
 }
 
-/// Render the chat template for an OpenAI request with the server's
-/// `--default-chat-template-kwargs` alone (no per-request template kwargs).
-/// The adapter for callers that have not parsed a `chat_template_kwargs`
-/// field — keep it so sibling routes (Responses) compose; the chat route
-/// itself calls [`prepare_chat_request_with_kwargs`].
-pub(super) async fn prepare_chat_request(
+/// Render translated Responses and Anthropic histories for one generation.
+/// Keep the template and native media payload bound to the same ordered
+/// history, including image parts within individual tool responses.
+pub(in crate::api_server) fn prepare_chat_with_media(
     state: &AppState,
     request: CreateChatCompletionRequest,
-) -> Result<(CreateChatCompletionRequest, String), Response> {
-    prepare_chat_request_with_kwargs(state, request, None, None).await
+    request_template_kwargs: Option<Map<String, Value>>,
+    raw_tools: Option<Value>,
+) -> Result<(CreateChatCompletionRequest, String, Option<Box<MmData>>), Response> {
+    let RenderedChat {
+        request,
+        prompt,
+        image_data,
+        image_slots,
+    } = render_chat_request(
+        state,
+        request,
+        request_template_kwargs,
+        raw_tools,
+        ImageRoles::UserAndTool,
+    )?;
+    let mm = image_data.map(|data| chat_mm(data, image_slots));
+    Ok((request, prompt, mm))
+}
+
+struct RenderedChat {
+    request: CreateChatCompletionRequest,
+    prompt: String,
+    image_data: Option<rmpv::Value>,
+    image_slots: Option<Vec<bool>>,
 }
 
 /// Render the chat template for an OpenAI request, mapping a missing
@@ -598,24 +590,13 @@ pub(super) async fn prepare_chat_request(
 /// Python-shaped template declarations are rebuilt from it, per
 /// [`chat_template_tool_declarations`]); `None` falls back to the typed
 /// request value.
-pub(in crate::api_server) async fn prepare_chat_request_with_kwargs(
-    state: &AppState,
-    request: CreateChatCompletionRequest,
-    request_template_kwargs: Option<Map<String, Value>>,
-    raw_tools: Option<Value>,
-) -> Result<(CreateChatCompletionRequest, String), Response> {
-    let (request, prompt, _) =
-        render_chat_request(state, request, request_template_kwargs, raw_tools, 0)?;
-    Ok((request, prompt))
-}
-
 fn render_chat_request(
     state: &AppState,
     mut request: CreateChatCompletionRequest,
     request_template_kwargs: Option<Map<String, Value>>,
     raw_tools: Option<Value>,
-    image_count: usize,
-) -> Result<(CreateChatCompletionRequest, String, Option<Vec<bool>>), Response> {
+    roles: ImageRoles,
+) -> Result<RenderedChat, Response> {
     let Some(formatter) = state.chat_formatter.clone() else {
         return Err(openai_error(
             StatusCode::BAD_REQUEST,
@@ -638,6 +619,30 @@ fn render_chat_request(
     // 400 rather than reaching the template raw.
     let history_messages = normalized_chat_messages(&request)
         .map_err(|message| openai_error(StatusCode::BAD_REQUEST, message, false))?;
+    let images = chat_image_data(&history_messages, roles)
+        .map_err(|message| openai_error(StatusCode::BAD_REQUEST, message, false))?;
+    // The pipeline's own per-request item budget: the same borrowed constant the
+    // native prefetch layer charges (`api_server::prefetch`), applied here so an
+    // over-budget request is a 400 before the render, before any choice is
+    // submitted and before the stream opens — not an MM worker error holding 65
+    // decoded images.
+    if images.len() > MAX_ITEMS_PER_REQUEST {
+        return Err(openai_error(
+            StatusCode::BAD_REQUEST,
+            format!("multimodal request exceeds {MAX_ITEMS_PER_REQUEST} media items"),
+            false,
+        ));
+    }
+    // The MM Encoding branch runs only for a multimodal model
+    // (`to_scheduler`'s `mm.enabled`), which would otherwise ignore `image_data`
+    // and answer from a prompt still holding its placeholders: reject here.
+    if !images.is_empty() && !state.server_args.model_is_multimodal() {
+        return Err(openai_error(
+            StatusCode::BAD_REQUEST,
+            "image content requires a multimodal model",
+            false,
+        ));
+    }
     // Template stops first, then the request's own — Python
     // `_apply_conversation_template` (`conv.stop_str` + `request.stop`). A
     // token-id stop cannot be merged into the string list (Python has no such
@@ -656,48 +661,101 @@ fn render_chat_request(
             false,
         )
     })?;
-    let slots = image_slot_mask(&formatter, &mut input, &prompt, image_count)
-        .map_err(|message| openai_error(StatusCode::BAD_REQUEST, message, false))?;
-    Ok((request, prompt, slots))
+    // With tool truncation an image can be dropped while an equal number
+    // of literal placeholders survive. Count alone cannot prove association.
+    let check_truncation = !images.is_empty()
+        && roles == ImageRoles::UserAndTool
+        && input
+            .template_kwargs
+            .get("max_tool_response_chars")
+            .and_then(Value::as_u64)
+            .is_some_and(|limit| limit > 0);
+    let image_slots = image_slot_mask(
+        &formatter,
+        &mut input,
+        &prompt,
+        images.len(),
+        check_truncation,
+    )
+    .map_err(|message| openai_error(StatusCode::BAD_REQUEST, message, false))?;
+    Ok(RenderedChat {
+        request,
+        prompt,
+        image_data: chat_image_payload(images),
+        image_slots,
+    })
 }
 
-/// The template emits the same spelling that a code sample can quote. Only
-/// in that ambiguous case, render a second time with a tag after each typed
-/// image. The original, unmodified render is the only one ever tokenized.
+/// The template emits the same spelling that a code sample can quote.
+/// When association is ambiguous, render a second time with a tag for
+/// each typed image. Only the original, unmodified render is tokenized.
 fn image_slot_mask(
     formatter: &ChatFormatter,
     input: &mut TemplatedChatRequest<'_>,
     prompt: &str,
     image_count: usize,
+    check_truncation: bool,
 ) -> Result<Option<Vec<bool>>, String> {
     const PAD: &str = "<|image_pad|>";
     const IMAGE: &str = "<|vision_start|><|image_pad|><|vision_end|>";
     const AMBIGUOUS: &str = "cannot associate rendered image placeholders with image parts";
-    if image_count == 0 || prompt.matches(PAD).count() <= image_count {
+    if image_count == 0 || (!check_truncation && prompt.matches(PAD).count() <= image_count) {
         return Ok(None);
     }
 
-    let tag = uuid::Uuid::new_v4().simple().to_string();
+    // In a length-limited tool response an appended tag can push an
+    // otherwise valid image across the cutoff. Substitute a tag of exactly
+    // the placeholder width instead. Numbered images must retain the
+    // template's own counter, so keep the append-and-verify probe there.
+    let substitute = check_truncation
+        && input
+            .template_kwargs
+            .get("add_vision_id")
+            .and_then(Value::as_bool)
+            != Some(true);
+    let mut tag = uuid::Uuid::new_v4().simple().to_string();
+    if substitute {
+        tag = format!("{tag:_<width$}", width = IMAGE.len());
+    }
     for message in input.messages.as_array_mut().ok_or(AMBIGUOUS)? {
         let Some(parts) = message.get_mut("content").and_then(Value::as_array_mut) else {
             continue;
         };
-        for i in (0..parts.len()).rev() {
-            let part = &parts[i];
-            if part.get("image_url").is_some() || part.get("image").is_some() {
-                parts.insert(i + 1, serde_json::json!({"type":"text", "text":tag}));
+        let image_part =
+            |part: &Value| part.get("image_url").is_some() || part.get("image").is_some();
+        if substitute && parts.iter().any(image_part) {
+            // Dynamo joins an all-text array with newlines. Build the exact
+            // concatenation emitted for the original mixed parts instead.
+            let mut text = String::new();
+            for part in parts {
+                text.push_str(if image_part(part) {
+                    &tag
+                } else {
+                    part.get("text").and_then(Value::as_str).ok_or(AMBIGUOUS)?
+                });
+            }
+            message["content"] = Value::String(text);
+        } else {
+            for i in (0..parts.len()).rev() {
+                if image_part(&parts[i]) {
+                    parts.insert(i + 1, serde_json::json!({"type":"text", "text":tag}));
+                }
             }
         }
     }
     let probe = formatter.render(input).map_err(|_| AMBIGUOUS)?;
     // Never guess from order if the template handles the added text differently.
-    if probe.replace(&tag, "") != prompt {
+    if probe.replace(&tag, if substitute { IMAGE } else { "" }) != prompt {
         return Err(AMBIGUOUS.into());
     }
     let mut slots = Vec::new();
     let mut rest = probe.as_str();
     while let Some((before, after)) = rest.split_once(&tag) {
-        let text = before.strip_suffix(IMAGE).ok_or(AMBIGUOUS)?;
+        let text = if substitute {
+            before
+        } else {
+            before.strip_suffix(IMAGE).ok_or(AMBIGUOUS)?
+        };
         slots.extend(text.matches(PAD).map(|_| false));
         slots.push(true);
         rest = after;
@@ -706,7 +764,7 @@ fn image_slot_mask(
     if slots.iter().filter(|&&real| real).count() != image_count {
         return Err(AMBIGUOUS.into());
     }
-    Ok(Some(slots))
+    Ok((slots.len() > image_count).then_some(slots))
 }
 
 /// The request's function tools as Dynamo definitions — the shape the
@@ -1435,6 +1493,7 @@ pub(in crate::api_server) async fn unary_chat(
     // `ChatChoice` (Dynamo) has no token-id fields, so the requested arrays ride
     // on the serialized choices — see the merge after `to_value`.
     let mut choice_token_ids = Vec::new();
+    let mut native_finish = None;
     let wants_echo = return_token_ids || !prompt_token_ids.is_empty();
     let mut completion_tokens = 0u64;
     // A prompt's cache hit is reported once, for the lowest-numbered choice of that
@@ -1457,6 +1516,15 @@ pub(in crate::api_server) async fn unary_chat(
         completion_tokens = completion_tokens.saturating_add(output.completion_tokens);
         reasoning_tokens = reasoning_tokens.saturating_add(output.reasoning_tokens);
         let logprobs = want_logprobs.then(|| chat_logprobs(output.extras.as_deref()));
+        // Messages needs the native length limit or matched stop string even
+        // when the chat tool parser later changes the public finish reason.
+        if index == 0
+            && let Some(reason) = output.finish_reason.as_ref()
+            && (reason.kind_name() == Some("length")
+                || matches!(reason.matched(), Some(Matched::Str(_))))
+        {
+            native_finish = Some(reason.clone());
+        }
         let finish_reason = chat_finish_reason(&output);
         // Split reasoning markers out of the content first (Python splits
         // before tool-call parsing too), then parse tool calls on the clean
@@ -1562,7 +1630,50 @@ pub(in crate::api_server) async fn unary_chat(
         }
     }
     add_sglang_usage_reasoning(&mut response);
-    Json(response).into_response()
+    let mut wire = Json(response).into_response();
+    if let Some(reason) = native_finish {
+        wire.extensions_mut().insert(reason);
+    }
+    wire
+}
+
+/// The public Chat stream loses the distinction between a matched string
+/// and EOS. Deliver the original termination to the single-choice adapters.
+pub(in crate::api_server) enum Termination {
+    Responses(oneshot::Sender<String>),
+    Messages(oneshot::Sender<FinishReason>),
+}
+
+impl From<oneshot::Sender<String>> for Termination {
+    fn from(tx: oneshot::Sender<String>) -> Self {
+        Self::Responses(tx)
+    }
+}
+
+impl From<oneshot::Sender<FinishReason>> for Termination {
+    fn from(tx: oneshot::Sender<FinishReason>) -> Self {
+        Self::Messages(tx)
+    }
+}
+
+impl Termination {
+    fn send(self, reason: Option<&FinishReason>) {
+        match self {
+            Self::Responses(tx) => {
+                let _ = tx.send(
+                    reason
+                        .and_then(FinishReason::kind_name)
+                        .unwrap_or("stop")
+                        .to_owned(),
+                );
+            }
+            Self::Messages(tx) => {
+                if let Some(reason) = reason {
+                    let _ = tx.send(reason.clone());
+                }
+            }
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1589,7 +1700,7 @@ pub(in crate::api_server) fn chat_event_stream(
     // …) before it is mapped onto the OpenAI wire value, for a protocol with a
     // status vocabulary of its own (`/v1/responses`). Chat passes `None` and its
     // output is unchanged.
-    mut termination: Option<oneshot::Sender<String>>,
+    mut termination: Option<Termination>,
     // Whether `usage` may expose the prompt-cache hit; see `unary_chat`.
     report_prompt_cache: bool,
 ) -> impl futures::Stream<Item = String> {
@@ -1677,14 +1788,7 @@ pub(in crate::api_server) fn chat_event_stream(
                 ResponseItem::Done(output) => {
                     guard.disarm(&rids[index]);
                     if let Some(termination) = termination.take() {
-                        let _ = termination.send(
-                            output
-                                .finish_reason
-                                .as_ref()
-                                .and_then(|reason| reason.kind_name())
-                                .unwrap_or("stop")
-                                .to_owned(),
-                        );
+                        termination.send(output.finish_reason.as_ref());
                     }
                     output
                 }
@@ -2075,10 +2179,11 @@ mod tests {
         server_args, take_generate,
     };
     use super::{
-        SamplingDefaults, apply_reasoning_overrides, chat_event_stream, chat_image_data,
-        chat_image_payload, chat_logprobs, chat_sampling_params, chat_template_tool_declarations,
-        merge_template_stops, normalized_chat_messages, resolve_chat_template_kwargs, routes,
-        take_body_flag, token_ids_stream_rejection, unary_chat,
+        ImageRoles, SamplingDefaults, apply_reasoning_overrides, chat_event_stream,
+        chat_image_data, chat_image_payload, chat_logprobs, chat_sampling_params,
+        chat_template_tool_declarations, merge_template_stops, normalized_chat_messages,
+        resolve_chat_template_kwargs, routes, take_body_flag, token_ids_stream_rejection,
+        unary_chat,
     };
     use crate::message::config::{ModelConfig, ServerArgs};
     use crate::message::request::RequestKind;
@@ -2288,7 +2393,10 @@ mod tests {
                 {"type": "text", "text": "after"}
             ]
         }]);
-        assert_eq!(chat_image_data(&messages).unwrap(), vec![jpeg, png]);
+        assert_eq!(
+            chat_image_data(&messages, ImageRoles::User).unwrap(),
+            vec![jpeg, png]
+        );
 
         // A plain string turn and an image-free multi-turn conversation (tool
         // turns included) carry no images and stay an error-free no-op.
@@ -2297,7 +2405,11 @@ mod tests {
             {"role": "assistant", "content": null, "tool_calls": [{"id": "c1"}]},
             {"role": "tool", "content": "42", "tool_call_id": "c1"}
         ]);
-        assert!(chat_image_data(&text_only).unwrap().is_empty());
+        assert!(
+            chat_image_data(&text_only, ImageRoles::User)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     /// Anything the pipeline would have to fetch, decode as another media type,
@@ -2306,9 +2418,12 @@ mod tests {
     fn chat_image_data_rejects_http_and_other_media() {
         let with =
             |part: serde_json::Value| serde_json::json!([{"role": "user", "content": [part]}]);
-        let err = chat_image_data(&with(serde_json::json!(
-            {"type": "image_url", "image_url": {"url": "https://x.example/y.png"}}
-        )))
+        let err = chat_image_data(
+            &with(serde_json::json!(
+                {"type": "image_url", "image_url": {"url": "https://x.example/y.png"}}
+            )),
+            ImageRoles::User,
+        )
         .err()
         .unwrap();
         assert!(err.contains("unsupported image source"), "{err}");
@@ -2323,9 +2438,12 @@ mod tests {
             "data:image/png;base64,",
             "iVBORw0KGgo",
         ] {
-            let err = chat_image_data(&with(serde_json::json!(
-                {"type": "image_url", "image_url": {"url": url}}
-            )))
+            let err = chat_image_data(
+                &with(serde_json::json!(
+                    {"type": "image_url", "image_url": {"url": url}}
+                )),
+                ImageRoles::User,
+            )
             .err()
             .unwrap();
             assert!(err.contains("unsupported image source"), "{url}: {err}");
@@ -2333,16 +2451,21 @@ mod tests {
 
         // Non-image media and non-user turns keep the blanket rejection.
         for kind in ["video_url", "input_audio", "audio_url", "file"] {
-            let err = chat_image_data(&with(serde_json::json!({"type": kind, kind: {}})))
-                .err()
-                .unwrap();
+            let err = chat_image_data(
+                &with(serde_json::json!({"type": kind, kind: {}})),
+                ImageRoles::User,
+            )
+            .err()
+            .unwrap();
             assert!(err.contains("not supported"), "{kind}: {err}");
         }
         let system_image = serde_json::json!([{
             "role": "system",
             "content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}]
         }]);
-        let err = chat_image_data(&system_image).err().unwrap();
+        let err = chat_image_data(&system_image, ImageRoles::User)
+            .err()
+            .unwrap();
         assert!(err.contains("user messages"), "{err}");
     }
 
@@ -2520,6 +2643,119 @@ mod tests {
             )
             .await;
         }
+    }
+
+    fn vision_state() -> AppState {
+        AppState {
+            senders: senders(),
+            response_buf: 8,
+            server_args: mm_server_args(),
+            chat_formatter: Some(vision_formatter()),
+            tokenizer: None,
+            response_activity: Default::default(),
+        }
+    }
+
+    #[test]
+    fn translated_tool_image_truncation_cannot_rebind_a_literal_placeholder() {
+        let chat: CreateChatCompletionRequest = serde_json::from_value(serde_json::json!({
+            "model": "model",
+            "messages": [
+                {"role":"user", "content":format!("quoted {}", vision_placeholder())},
+                {"role":"tool", "tool_call_id":"call_1", "content":[
+                    {"type":"text", "text":"before "},
+                    {"type":"image_url", "image_url":{"url":PNG_1X1}}
+                ]}
+            ]
+        }))
+        .unwrap();
+        let state = vision_state();
+        let mut kwargs = Map::new();
+        let fits = "before ".len() + vision_placeholder().len();
+        kwargs.insert("max_tool_response_chars".into(), Value::from(fits));
+        let (_, _, mm) =
+            super::prepare_chat_with_media(&state, chat.clone(), Some(kwargs.clone()), None)
+                .expect("a marker probe must not push the real image past the tool limit");
+        assert_eq!(mm.unwrap().image_slots.unwrap(), [false, true]);
+
+        kwargs.insert("max_tool_response_chars".into(), Value::from(6));
+        let response = super::prepare_chat_with_media(&state, chat, Some(kwargs), None).expect_err(
+            "tool image lost to truncation must not overwrite a literal in the user turn",
+        );
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[test]
+    fn translated_tool_images_use_the_native_media_limits() {
+        let mut state = vision_state();
+        let with = |url: &str, count: usize| {
+            let image = serde_json::json!({"type":"image_url","image_url":{"url":url}});
+            serde_json::from_value(serde_json::json!({
+                "model":"model",
+                "messages":[{"role":"tool","tool_call_id":"t","content":vec![image;count]}]
+            }))
+            .unwrap()
+        };
+        let rejected = |state: &AppState, chat| {
+            let response = super::prepare_chat_with_media(state, chat, None, None).unwrap_err();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        };
+        rejected(&state, with("file:///tmp/never-read.png", 1));
+        rejected(&state, with("https://example.com/never-fetch.png", 1));
+        rejected(&state, with("data:image/gif;base64,R0lGOD", 1));
+        rejected(&state, with(PNG_1X1, MAX_ITEMS_PER_REQUEST + 1));
+        state.server_args = server_args();
+        rejected(&state, with(PNG_1X1, 1));
+    }
+
+    #[test]
+    fn translated_images_preserve_tool_and_user_order() {
+        let marker = vision_placeholder();
+        let jpeg = "data:image/jpeg;base64,/9j/4AAQSkZJRg==";
+        let chat: CreateChatCompletionRequest = serde_json::from_value(serde_json::json!({
+            "model": "model",
+            "messages": [
+                {"role": "user", "content": [
+                    {"type":"text", "text":format!("quoted {marker} real ")},
+                    {"type":"image_url","image_url":{"url":PNG_1X1}}
+                ]},
+                {"role":"assistant", "tool_calls":[
+                    {"id":"call_1", "type":"function", "function":{"name":"capture","arguments":"{}"}}
+                ]},
+                {"role":"tool", "tool_call_id":"call_1", "content":[
+                    {"type":"text", "text":"before "},
+                    {"type":"image_url","image_url":{"url":jpeg}},
+                    {"type":"text", "text":" after <|image_pad|>"}
+                ]}
+            ]
+        })).unwrap();
+        let messages = serde_json::to_value(&chat.messages).unwrap();
+        assert!(chat_image_data(&messages, ImageRoles::User).is_err());
+        assert_eq!(
+            chat_image_data(&messages, ImageRoles::UserAndTool).unwrap(),
+            [PNG_1X1, jpeg]
+        );
+        let (chat, prompt, mm) =
+            super::prepare_chat_with_media(&vision_state(), chat, None, None).unwrap();
+        let rendered = serde_json::to_value(chat.messages).unwrap();
+        assert_eq!(rendered[2]["tool_call_id"], "call_1");
+        assert!(
+            prompt.contains(&format!("quoted {marker} real {marker}")),
+            "{prompt}"
+        );
+        assert!(
+            prompt.contains(&format!(
+                "<tool_response>\nbefore {marker} after <|image_pad|>\n</tool_response>"
+            )),
+            "{prompt}"
+        );
+        assert!(!prompt.contains("data:image/"));
+        let mm = mm.unwrap();
+        assert_eq!(mm.image_slots.unwrap(), [false, true, true, false]);
+        assert_eq!(
+            mm.image_data.unwrap(),
+            rmpv::Value::Array(vec![PNG_1X1.into(), jpeg.into()])
+        );
     }
 
     async fn submit_image_chat(body: Value) -> Box<super::GenerateRequest> {
@@ -2731,7 +2967,7 @@ mod tests {
     #[test]
     fn image_choices_pay_the_native_broadcast_budget() {
         let images = vec!["u".repeat(1 << 12), "v".repeat(1 << 12)];
-        let payload = chat_image_payload(&images).expect("both sources pack");
+        let payload = chat_image_payload(images).expect("both sources pack");
         let per_choice = payload.heap_bytes();
         // The shared walk, not a route-side estimate.
         assert!(per_choice >= 1 << 13);

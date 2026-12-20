@@ -3,7 +3,7 @@
 //!
 //! The request is translated into the chat-completions request this same
 //! server would answer (`plan`), then runs through the *same* pipeline the
-//! chat route uses: [`prepare_chat_request`] for the template render, the
+//! chat route uses: [`prepare_chat_with_media`] for the template render, the
 //! shared [`chat_sampling`] resolution (tool-choice constraint included), one
 //! [`submit_generation`] per turn, and the chat route's own pieces after that —
 //! [`chat_event_stream`] (tool-call jail included) for a stream, and for a
@@ -26,13 +26,12 @@
 //! `client_metadata` and ask to include `reasoning.encrypted_content`. Neither
 //! affects the model request or adds anything to the response. The server has
 //! no encrypted reasoning to return. `GET /v1/responses/{id}` and
-//! `POST /v1/responses/{id}/cancel` therefore do not exist here. Two places
-//! follow the client library rather than the local model: `reasoning.effort`
+//! `POST /v1/responses/{id}/cancel` therefore do not exist here. The
+//! `reasoning.effort` value
 //! stays effective on the model request for every value this build accepts but
 //! only echoes the four the SDK's enum knows (a reply carrying `xhigh` fails
-//! client-side response validation), and a tool result carrying media is refused
-//! where a content part with media is, since a `tool` message has nowhere to
-//! put it.
+//! client-side response validation). Inline tool inventories and plaintext
+//! agent messages retain their position in replayed history.
 //!
 //! # Coverage
 //!
@@ -47,11 +46,11 @@
 //! `parallel_tool_calls`, replayed `function_call` / `custom_tool_call` and their
 //! outputs, and unary or streamed text / reasoning / function-call /
 //! custom-tool-input output with usage — with the scheduler's own termination as
-//! `completed` / `incomplete` / `failed`. The route refuses media content,
-//! other `include` values, logprobs, hosted tools
-//! (`web_search`, …), an inline `additional_tools` inventory, and multiple
-//! outputs.
+//! `completed` / `incomplete` / `failed`. User and tool turns can carry inline
+//! PNG/JPEG images. The route refuses other media,
+//! other `include` values, logprobs, hosted tools and multiple outputs.
 
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::sync::Arc;
 
@@ -76,7 +75,7 @@ use self::tools::{
     decode_custom_tool_input_prefix, encode_custom_tool_input, replayed_identities,
 };
 use super::chat::{
-    SamplingDefaults, chat_event_stream, chat_sampling, chat_tools, prepare_chat_request,
+    SamplingDefaults, chat_event_stream, chat_sampling, chat_tools, prepare_chat_with_media,
     reasoning_for_prompt,
 };
 use super::reasoning::split_reasoning_unary;
@@ -157,6 +156,9 @@ impl Failure {
 #[derive(Clone)]
 struct Plan {
     chat: CreateChatCompletionRequest,
+    // Inline declarations render at their original turns. Only the initial
+    // inventory belongs in the template header, even when it was empty.
+    initial_tools: Option<Value>,
     response_id: String,
     created: u32,
     reasoning_summary: bool,
@@ -212,8 +214,8 @@ async fn create_response(
 /// Run one planned turn. `Ok` also carries the refusals this route does not
 /// form itself — the chat template gate and the submit 503, which arrive as
 /// finished responses and keep their (identical) error envelope.
-async fn create(state: Arc<AppState>, plan: Plan, stream: bool) -> Response {
-    let mut chat = plan.chat.clone();
+async fn create(state: Arc<AppState>, mut plan: Plan, stream: bool) -> Response {
+    let mut chat = std::mem::take(&mut plan.chat);
     chat.stream = Some(stream);
     let tools = chat_tools(&chat);
     let tool_choice = dynamo_tool_choice(&chat.tool_choice);
@@ -227,10 +229,11 @@ async fn create(state: Arc<AppState>, plan: Plan, stream: bool) -> Response {
     }
     let tools_slice = tools.as_deref().unwrap_or_default();
 
-    let (chat, prompt) = match prepare_chat_request(&state, chat).await {
-        Ok(prepared) => prepared,
-        Err(response) => return response,
-    };
+    let (chat, prompt, mm) =
+        match prepare_chat_with_media(&state, chat, None, plan.initial_tools.take()) {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
     let (reasoning_parser, require_reasoning) =
         reasoning_for_prompt(state.server_args.reasoning_parser.as_deref(), &prompt);
     let sampling = match chat_sampling(
@@ -258,6 +261,7 @@ async fn create(state: Arc<AppState>, plan: Plan, stream: bool) -> Response {
     let native = GenerateRequest {
         rid: rid.clone(),
         text: Some(prompt),
+        mm,
         // The rendered template owns its special tokens (chat's rule).
         skip_special_tokens: true,
         sampling_params: sampling,
@@ -301,7 +305,7 @@ async fn create(state: Arc<AppState>, plan: Plan, stream: bool) -> Response {
             uses_tool_call_structural_tag,
             parallel_tool_calls,
             None,
-            Some(termination_tx),
+            Some(termination_tx.into()),
             // Responses reports the prompt-cache hit whatever the launcher asked:
             // Python mounts this route with `enable_prompt_tokens_details=True`
             // (`http_server.py`), a separate decision from chat's
@@ -481,8 +485,39 @@ fn plan(state: &AppState, request: &Value) -> Result<Plan, Failure> {
     // renders under the same bindings the model is shown, so prompt, named
     // choice, parsed calls and history never disagree on a spelling (Python's
     // `_tool_identities`).
-    let declarations = declared_tools(request.get("tools"))?;
+    let initial = declared_tools(request.get("tools"))?;
+    let mut updates = inline_inventories(request).peekable();
+    let mut declarations = initial;
+    let has_updates = updates.peek().is_some();
+    if has_updates {
+        // Later declarations replace just that (namespace, name) binding. A
+        // duplicate within any single inventory remains an error.
+        let mut positions: HashMap<_, _> = declarations
+            .iter()
+            .enumerate()
+            .map(|(i, tool)| (tool.identity.clone(), i))
+            .collect();
+        for update in updates {
+            for tool in inline_tools(update.get("tools"))? {
+                let at = *positions
+                    .entry(tool.identity.clone())
+                    .or_insert(declarations.len());
+                if at == declarations.len() {
+                    declarations.push(tool);
+                } else {
+                    declarations[at] = tool;
+                }
+            }
+        }
+    }
     let identities = ToolIdentities::new(&declarations, replayed_identities(request.get("input")));
+    let initial_tools = if has_updates {
+        Some(Value::Array(
+            identities.chat_tools(&declared_tools(request.get("tools"))?),
+        ))
+    } else {
+        None
+    };
     let messages = chat_messages(request, &identities)?;
     let max_output_tokens = match request.get("max_output_tokens") {
         None | Some(Value::Null) => None,
@@ -635,7 +670,7 @@ fn plan(state: &AppState, request: &Value) -> Result<Plan, Failure> {
         // parameter (`chat_sampling` checks this too, as the backstop).
         chat.insert("tool_choice".into(), tool_choice.clone());
     }
-    if filled(request, "tools") {
+    if filled(request, "tools") || !declarations.is_empty() {
         chat.insert("tools".into(), chat_tools);
     }
     let parallel_tool_calls = match request.get("parallel_tool_calls") {
@@ -687,6 +722,7 @@ fn plan(state: &AppState, request: &Value) -> Result<Plan, Failure> {
     });
     Ok(Plan {
         chat,
+        initial_tools,
         response_id: format!("resp_{}", uuid::Uuid::new_v4().simple()),
         created: unix_seconds_u32(),
         reasoning_summary,
@@ -705,11 +741,23 @@ fn filled(request: &Value, key: &str) -> bool {
     request.get(key).is_some_and(|value| !value.is_null())
 }
 
-/// Responses input items → chat messages, one turn at a time. Reasoning items
-/// are dropped (the trace is not an input to a chat template), a `developer`
-/// instruction becomes a system one, and consecutive assistant contributions
-/// merge into the single chat message the template expects. A replayed call
-/// renders under `identities`, the same table the model's own inventory uses.
+fn inline_inventories(request: &Value) -> impl Iterator<Item = &Value> {
+    request
+        .get("input")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|item| item.get("type").and_then(Value::as_str) == Some("additional_tools"))
+}
+
+fn inline_tools(inventory: Option<&Value>) -> Result<Vec<tools::Declaration>, Failure> {
+    let tools = inventory
+        .filter(|v| v.is_array())
+        .ok_or_else(|| Failure::bad("additional_tools requires a tools array", Some("input")))?;
+    declared_tools(Some(tools)).map_err(|e| Failure::bad(e.message, Some("input")))
+}
+
+/// Replay declarations where they appeared so the earlier prefix remains stable.
 fn chat_messages(request: &Value, identities: &ToolIdentities) -> Result<Vec<Value>, Failure> {
     let mut messages = Vec::new();
     match request.get("instructions") {
@@ -751,7 +799,15 @@ fn chat_messages(request: &Value, identities: &ToolIdentities) -> Result<Vec<Val
     if messages.is_empty() {
         return Err(Failure::bad("input cannot be empty", Some("input")));
     }
-    Ok(coalesce_system_turns(merge_assistant_turns(messages)))
+    let mut turns = merge_assistant_turns(messages);
+    if inline_inventories(request).next().is_some() {
+        if filled(request, "tools") && turns.first().is_some_and(|m| m.get("tools").is_some()) {
+            turns.insert(0, json!({"role":"system","content":""}));
+        }
+        Ok(turns)
+    } else {
+        Ok(coalesce_system_turns(turns))
+    }
 }
 
 /// Most chat templates expect a single leading system turn, and the legacy ones
@@ -905,7 +961,7 @@ fn input_item(item: &Value, identities: &ToolIdentities) -> Result<Vec<Value>, F
                 .get("call_id")
                 .and_then(Value::as_str)
                 .filter(|id| !id.is_empty())
-                .or_else(|| codex_page_context_id(item))
+                .or_else(|| standalone_context_id(item))
                 .ok_or_else(|| {
                     Failure::bad("a tool call output item needs a call_id", Some("input"))
                 })?;
@@ -916,13 +972,55 @@ fn input_item(item: &Value, identities: &ToolIdentities) -> Result<Vec<Value>, F
                 "content": content,
             })])
         }
+        Some("agent_message") => {
+            let content = item
+                .get("content")
+                .and_then(Value::as_array)
+                .filter(|v| !v.is_empty())
+                .ok_or_else(|| {
+                    Failure::bad("agent_message requires input_text parts", Some("input"))
+                })?;
+            let mut text = String::from("[agent message");
+            let agent = item.get("agent").filter(|a| !a.is_null());
+            if agent.is_some_and(|a| !a.is_object()) {
+                return Err(Failure::bad("agent must be an object", Some("input")));
+            }
+            let author = item
+                .get("author")
+                .or_else(|| agent.and_then(|a| a.get("agent_name")));
+            for (word, value) in [("from", author), ("to", item.get("recipient"))] {
+                if let Some(name) = value.and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                    text.push_str(&format!(" {word} {name}"));
+                }
+            }
+            text.push(']');
+            for part in content {
+                let line = part
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .filter(|_| part["type"] == "input_text")
+                    .ok_or_else(|| {
+                        Failure::bad("agent_message requires input_text parts", Some("input"))
+                    })?;
+                text.push('\n');
+                text.push_str(line);
+            }
+            Ok(vec![json!({"role":"user","content":text})])
+        }
+        Some("additional_tools") => {
+            let declarations = identities.chat_tools(&inline_tools(item.get("tools"))?);
+            let content = format!("Additional tools:\n{}", Value::Array(declarations.clone()));
+            Ok(vec![
+                json!({"role":"system","content":content,"tools":declarations}),
+            ])
+        }
         Some("message") | None => {
             let role = item.get("role").and_then(Value::as_str).unwrap_or("user");
             let role = match role {
                 "developer" => "system",
                 other => other,
             };
-            let content = chat_content(item.get("content"))?;
+            let content = chat_content(item.get("content"), role == "user")?;
             let mut message = Map::new();
             message.insert("role".into(), json!(role));
             message.insert("content".into(), content);
@@ -938,67 +1036,42 @@ fn input_item(item: &Value, identities: &ToolIdentities) -> Result<Vec<Value>, F
     }
 }
 
-/// Codex attaches page context without an assistant call. Use its own item ID
-/// for the chat tool message so replay never borrows a neighboring call's ID.
-fn codex_page_context_id(item: &Map<String, Value>) -> Option<&str> {
+/// Codex attaches untrusted context and toolOutput directly, with a name,
+/// an item ID and no preceding call. Keep them in the tool role. Never
+/// substitute their ID for a malformed or explicit call_id.
+fn standalone_context_id(item: &Map<String, Value>) -> Option<&str> {
     if item.contains_key("call_id")
         || item.get("type")? != "function_call_output"
-        || item.get("namespace")? != "agent"
+        || item.get("name")?.as_str()?.trim().is_empty()
+        || !matches!(item.get("output")?, Value::String(_) | Value::Array(_))
     {
         return None;
     }
-    let name = item.get("name")?.as_str()?;
-    if name != "codex_apps_open_page" {
-        let (part, total) = name
-            .strip_prefix("codex_apps_selected_page_part_")?
-            .split_once("_of_")?;
-        let part = part.parse::<u32>().ok()?;
-        if part == 0 || part > total.parse::<u32>().ok()? {
-            return None;
-        }
-    }
-    item.get("id")?.as_str().filter(|id| !id.is_empty())
+    item.get("id")?.as_str().filter(|id| !id.trim().is_empty())
 }
 
-/// A tool result flattened to the text a chat `tool` message carries (Python's
-/// `_flatten_tool_output`). This prototype is text-only, and the tool output has
-/// nowhere for media to go, so a media part is refused here rather than dropped
-/// on the way to the scheduler.
+/// The text path retains the original concatenation. Keep part boundaries
+/// when the tool also supplied an image for the native vision pipeline.
 fn tool_output(output: Option<&Value>) -> Result<Value, Failure> {
     match output {
         None | Some(Value::Null) => Ok(json!("")),
         Some(Value::String(text)) => Ok(json!(text)),
-        Some(Value::Array(parts)) => {
-            let mut text = String::new();
-            for part in parts {
-                let kind = part.get("type").and_then(Value::as_str).unwrap_or_default();
-                match kind {
-                    "input_text" | "output_text" | "text" => {
-                        text.push_str(part.get("text").and_then(Value::as_str).unwrap_or_default());
-                    }
-                    "refusal" => {}
-                    "input_image" | "image_url" | "input_audio" | "audio_url" | "video_url"
-                    | "input_file" | "file" => {
-                        return Err(Failure::bad(
-                            "image, audio, video, and file tool output is not supported",
-                            Some("input"),
-                        ));
-                    }
-                    other => {
-                        return Err(Failure::bad(
-                            format!("Unsupported tool output part type: {other}"),
-                            Some("input"),
-                        ));
-                    }
-                }
+        Some(Value::Array(_)) => {
+            let content = chat_content(output, true)?;
+            if content
+                .as_array()
+                .is_some_and(|parts| parts.iter().any(|part| part.get("image_url").is_some()))
+            {
+                Ok(content)
+            } else {
+                Ok(json!(text_of(&content).unwrap_or_default()))
             }
-            Ok(json!(text))
         }
         Some(other) => Ok(json!(other.to_string())),
     }
 }
 
-fn chat_content(content: Option<&Value>) -> Result<Value, Failure> {
+fn chat_content(content: Option<&Value>, images_allowed: bool) -> Result<Value, Failure> {
     match content {
         None | Some(Value::Null) => Ok(json!("")),
         Some(Value::String(text)) => Ok(json!(text)),
@@ -1013,6 +1086,20 @@ fn chat_content(content: Option<&Value>) -> Result<Value, Failure> {
                     })),
                     // No refusal channel in a chat request part.
                     "refusal" => {}
+                    "input_image" | "image_url" if images_allowed => {
+                        let image = &part["image_url"];
+                        let url = image
+                            .as_str()
+                            .or_else(|| image.get("url").and_then(Value::as_str))
+                            .filter(|u| super::chat::is_inline_image_data_url(u))
+                            .ok_or_else(|| {
+                                Failure::bad(
+                                    "images require inline PNG or JPEG data URLs",
+                                    Some("input"),
+                                )
+                            })?;
+                        converted.push(json!({"type":"image_url","image_url":{"url":url}}));
+                    }
                     "input_image" | "image_url" | "input_audio" | "audio_url" | "video_url"
                     | "input_file" | "file" => {
                         return Err(Failure::bad(
@@ -1289,8 +1376,7 @@ async fn unary_response(
     Json(plan.response(items, status, Some(&usage), error)).into_response()
 }
 
-/// A chat `content` value as text — plain, or the text parts joined (the
-/// multimodal forms never reach this route, media being refused).
+/// A chat content value as text, joining its text parts in order.
 fn text_of(content: &Value) -> Option<String> {
     match content {
         Value::String(text) => Some(text.clone()),

@@ -109,7 +109,18 @@ async fn an_unsupported_part_is_refused_before_the_turn_is_generated() {
                 {"type": "text", "text": "kept"},
                 {"type": "tool_reference", "tool_name": "late"}
             ]),
-            "a tool reference nested in a tool result",
+            "a tool reference without its declaration",
+        ),
+        (
+            json!([
+                {"type":"text","text":"kept"},
+                {"type":"image","source":{"type":"base64","media_type":"image/png"}}
+            ]),
+            "a malformed tool result image",
+        ),
+        (
+            json!([{"type":"tool_reference"}]),
+            "a nameless tool reference",
         ),
     ];
     for (content, label) in cases {
@@ -1840,8 +1851,52 @@ async fn unsupported_input_is_refused_in_the_anthropic_envelope() {
         ),
         (
             json!({"model": "model", "max_tokens": 8, "messages": [{"role": "user", "content": "hi"}],
-                   "tools": [{"name": "late", "input_schema": {}, "defer_loading": true}]}),
-            "deferred tool",
+                   "tools": [{"name": "late", "input_schema": {}, "defer_loading": "true"}]}),
+            "invalid deferred tool flag",
+        ),
+        (
+            turn(&[(
+                "tools",
+                json!([{"name":"bad","strict":"yes","input_schema":{}}]),
+            )]),
+            "invalid strict flag",
+        ),
+        (
+            turn(&[(
+                "output_config",
+                json!({"format":{"type":"json_schema","schema":"invalid"}}),
+            )]),
+            "invalid schema",
+        ),
+        (
+            turn(&[("output_config", json!(["format"]))]),
+            "invalid output_config",
+        ),
+        (
+            turn(&[
+                ("tools", json!([{"name":"check","input_schema":{}}])),
+                (
+                    "output_config",
+                    json!({"format":{"type":"json_schema","schema":{"type":"object"}}}),
+                ),
+            ]),
+            "tool grammar and response schema",
+        ),
+        (
+            turn(&[(
+                "messages",
+                json!([
+                    {"role":"assistant","content":[
+                        {"type":"tool_use","id":"a","name":"one","input":{}},
+                        {"type":"tool_use","id":"b","name":"two","input":{}}
+                    ]},
+                    {"role":"user","content":[
+                        {"type":"tool_result","tool_use_id":"a","content":"one"},
+                        {"type":"tool_result","tool_use_id":"a","content":"two"}
+                    ]}
+                ]),
+            )]),
+            "duplicated result ID with missing peer",
         ),
         (
             json!({"model": "model", "max_tokens": 8, "messages": [{"role": "user", "content":
@@ -1877,7 +1932,12 @@ async fn unsupported_input_is_refused_in_the_anthropic_envelope() {
             Some("llama3"),
             Some("qwen3"),
         );
-        let response = post_json(router, "/v1/messages", body.clone()).await;
+        let response = tokio::time::timeout(
+            Duration::from_secs(2),
+            post_json(router, "/v1/messages", body.clone()),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("{label} reached the scheduler or stalled before responding"));
         assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{label}");
         let value = body_json(response).await;
         assert_eq!(value["type"], "error", "{label} -> {value}");
@@ -1960,4 +2020,358 @@ async fn a_dropped_stream_aborts_like_a_chat_stream() {
         .expect("a dropped stream must abort its request")
         .unwrap();
     assert_eq!(abort.rid(), &rid);
+}
+
+/// Exercise the actual translation, template and parser on both wire paths.
+async fn reply(
+    body: Value,
+    fragments: &[&str],
+    finish: Value,
+) -> (crate::message::request::GenerateRequest, Value, String) {
+    let stream = body["stream"] == true;
+    let (senders, mock) = mock_scheduler();
+    let served = post(app(senders, None, Some("qwen3_coder"), Some("qwen3")), body).await;
+    let (rid, sink, generated) = take_generate(&mock).await;
+    for fragment in fragments {
+        sink.try_send(chunk(rid.as_str(), fragment, false)).unwrap();
+    }
+    sink.try_send(chunk_finishing(rid.as_str(), "", Some(finish)))
+        .unwrap();
+    let text = read_all(served.await.unwrap()).await;
+    let result = if stream {
+        events(&text)
+            .into_iter()
+            .find(|(name, _)| name == "message_delta")
+            .unwrap_or_else(|| panic!("missing message_delta in {text}"))
+            .1["delta"]
+            .clone()
+    } else {
+        serde_json::from_str(&text).unwrap()
+    };
+    (generated, result, text)
+}
+
+#[tokio::test]
+async fn omitted_thinking_keeps_generation_and_usage_but_hides_the_trace() {
+    for stream in [false, true] {
+        let body = turn(&[
+            ("stream", json!(stream)),
+            (
+                "thinking",
+                json!({"type": "adaptive", "display": "omitted"}),
+            ),
+        ]);
+        let (generated, result, wire) = reply(
+            body,
+            &["<think>private trace", "</think>", "visible"],
+            json!({"type":"stop"}),
+        )
+        .await;
+        assert!(generated.require_reasoning);
+        assert_eq!(result["stop_reason"], "end_turn", "{wire}");
+        assert!(
+            !wire.contains("private trace") && !wire.contains("thinking_delta"),
+            "{wire}"
+        );
+        assert!(wire.contains("visible"), "{wire}");
+        assert!(wire.contains("output_tokens"), "{wire}");
+    }
+}
+
+#[tokio::test]
+async fn requested_string_stops_are_distinct_from_template_or_token_stops() {
+    for stream in [false, true] {
+        for (matched, reason, sequence) in [
+            (json!("HALT"), "stop_sequence", json!("HALT")),
+            (json!("</s>"), "end_turn", Value::Null),
+            (json!(12), "end_turn", Value::Null),
+        ] {
+            let body = turn(&[
+                ("stream", json!(stream)),
+                ("thinking", json!({"type":"disabled"})),
+                ("stop_sequences", json!(["END", "HALT"])),
+            ]);
+            let (_, result, wire) =
+                reply(body, &["text"], json!({"type":"stop","matched":matched})).await;
+            assert_eq!(result["stop_reason"], reason, "{wire}");
+            assert_eq!(result["stop_sequence"], sequence, "{wire}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn qwen_tool_parser_cannot_hide_a_token_cap_or_custom_stop() {
+    let call = "<tool_call>\n<function=weather>\n<parameter=city>\nParis\n</parameter>\n</function>\n</tool_call>";
+    let partial = "<tool_call>\n<function=weather>\n<parameter=city>\nPar";
+    for stream in [false, true] {
+        for (text, finish, reason) in [
+            (call, json!({"type":"length","length":16}), "max_tokens"),
+            (partial, json!({"type":"length","length":16}), "max_tokens"),
+            (
+                call,
+                json!({"type":"stop","matched":"END"}),
+                "stop_sequence",
+            ),
+            (call, json!({"type":"stop","matched":5}), "tool_use"),
+        ] {
+            let body = turn(&[
+                ("stream", json!(stream)),
+                ("thinking", json!({"type":"disabled"})),
+                (
+                    "tools",
+                    json!([{"name":"weather","input_schema":{"type":"object","properties":{"city":{"type":"string"}}}}]),
+                ),
+                ("stop_sequences", json!(["END"])),
+            ]);
+            let (_, result, wire) = reply(body, &[text], finish).await;
+            assert_eq!(result["stop_reason"], reason, "{wire}");
+            if reason == "stop_sequence" {
+                assert_eq!(result["stop_sequence"], "END", "{wire}");
+            }
+            if reason == "tool_use" {
+                assert!(wire.contains("weather") && wire.contains("Paris"), "{wire}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn deferred_tools_are_available_only_after_a_matching_reference() {
+    let tools = json!([
+        {"name":"search","input_schema":{}},
+        {"name":"late","description":"DEFERRED-SCHEMA","defer_loading":true,"input_schema":{}},
+        {"name":"other","description":"UNUSED-SCHEMA","defer_loading":true,"input_schema":{}},
+    ]);
+    let mut body = turn(&[("tools", tools)]);
+    for referenced in [false, true] {
+        if referenced {
+            body["messages"].as_array_mut().unwrap().extend([
+                json!({"role":"assistant","content":[{"type":"tool_use","name":"search","id":"t","input":{}}]}),
+                json!({"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":[
+                    {"type":"text","text":"found"},
+                    {"type":"tool_reference","tool_name":"late"},
+                    {"type":"text","text":"after"}
+                ]}]}),
+            ]);
+        }
+        let (senders, mock) = mock_scheduler();
+        let router = app(senders, Some(recorder()), Some("qwen3_coder"), None);
+        let count = post_json(router.clone(), "/v1/messages/count_tokens", body.clone()).await;
+        assert_eq!(count.status(), StatusCode::OK);
+        let count = body_json(count).await;
+        let served = post(router, body.clone()).await;
+        let prompt = served_prompt(&mock, served, "ok").await;
+        assert_eq!(count["input_tokens"], prompt.chars().count());
+        assert_eq!(prompt.contains("DEFERRED-SCHEMA"), referenced, "{prompt}");
+        assert!(!prompt.contains("UNUSED-SCHEMA"), "{prompt}");
+        if referenced {
+            assert!(
+                prompt.contains("found Tool reference: late after"),
+                "{prompt}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn reversed_parallel_results_follow_calls_and_mark_errors() {
+    let body = turn(&[(
+        "messages",
+        json!([
+            {"role":"user","content":"find both"},
+            {"role":"assistant","content":[
+                {"type":"tool_use","id":"c1","name":"lookup","input":{"city":"Paris"}},
+                {"type":"tool_use","id":"c2","name":"lookup","input":{"city":"Rome"}}
+            ]},
+            {"role":"user","content":[
+                {"type":"tool_result","tool_use_id":"c2","content":"southern"},
+                {"type":"tool_result","tool_use_id":"c1","content":"northern","is_error":true},
+                {"type":"text","text":"now compare"}
+            ]}
+        ]),
+    )]);
+    let (generated, _, _) = reply(body, &["ok"], json!({"type":"stop"})).await;
+    let prompt = generated.text.unwrap();
+    let error = prompt
+        .find("Tool error: northern")
+        .unwrap_or_else(|| panic!("{prompt}"));
+    assert!(
+        error < prompt.find("southern").unwrap()
+            && prompt.find("southern").unwrap() < prompt.find("now compare").unwrap(),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("Tool error: southern"), "{prompt}");
+}
+
+#[tokio::test]
+async fn schema_and_strict_tools_reach_scheduler_constraints() {
+    let schema = json!({"type":"object","properties":{"city":{"type":"string"}},
+                        "required":["city"],"additionalProperties":false});
+    let format = json!({"type":"json_schema","schema":schema});
+    for body in [
+        turn(&[("output_config", json!({"format":format,"effort":"low"}))]),
+        turn(&[("output_format", format.clone())]),
+    ] {
+        let (generated, _, _) = reply(body, &["{}"], json!({"type":"stop"})).await;
+        assert_eq!(
+            serde_json::from_str::<Value>(&generated.sampling_params.json_schema.unwrap()).unwrap(),
+            schema
+        );
+    }
+    let body = turn(&[(
+        "tools",
+        json!([{"name":"strict_tool","input_schema":schema,"strict":true}]),
+    )]);
+    let (generated, _, _) = reply(body, &["ok"], json!({"type":"stop"})).await;
+    let grammar = generated.sampling_params.structural_tag.unwrap();
+    assert!(
+        grammar.contains("city") && grammar.contains("required"),
+        "{grammar}"
+    );
+}
+
+#[tokio::test]
+async fn image_counts_match_the_worker_with_user_and_tool_images_and_quoted_pads() {
+    use crate::message::request::MmRequest;
+    use crate::multi_modality::worker::{Context, MmWorker};
+    use crate::tokenizer_manager::wiring::TmEvent;
+    use crate::utils::runtime::Runnable;
+    use std::sync::{OnceLock, Weak};
+
+    struct ImageTokenizer;
+    impl TextTokenizer for ImageTokenizer {
+        fn encode(&self, text: &str) -> Result<TokenIds, Error> {
+            // Each pad, including a quoted one, is one token. A separator
+            // after each pad lets the test check the worker's exact offsets.
+            let mut ids = vec![BOS];
+            for _ in text.match_indices("<|image_pad|>") {
+                ids.extend([1, 2]);
+            }
+            Ok(ids)
+        }
+
+        fn auto_specials(&self) -> Vec<i32> {
+            vec![BOS]
+        }
+    }
+    let png = concat!(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8",
+        "z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+    );
+    let jpeg = concat!(
+        "/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQN",
+        "DAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEB",
+        "AREA/8QAFAABAAAAAAAAAAAAAAAAAAAAAv/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AVN//2Q=="
+    );
+    let body = turn(&[(
+        "messages",
+        json!([
+            {"role":"user","content":[
+                {"type":"text","text":"quoted <|image_pad|>"},
+                {"type":"image","source":{"type":"base64","media_type":"image/png","data":png}}
+            ]},
+            {"role":"assistant","content":[{"type":"tool_use","name":"lookup","id":"t","input":{}}]},
+            {"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":[
+                {"type":"text","text":"before"},
+                {"type":"image","source":{"type":"base64","media_type":"image/jpeg","data":jpeg}},
+                {"type":"text","text":"after <|image_pad|>"}
+            ]}]}
+        ]),
+    )]);
+    let (senders, mock) = mock_scheduler();
+    let tokenizer: Arc<dyn TextTokenizer> = Arc::new(ImageTokenizer);
+    let mut state = state(senders, Some(tokenizer.clone()), Some("qwen3_coder"), None);
+    let state_ref = Arc::get_mut(&mut state).unwrap();
+    Arc::get_mut(&mut state_ref.server_args)
+        .unwrap()
+        .model_config
+        .is_multimodal = true;
+    // The API starts before Python supplies the resolved worker context.
+    let slot = Arc::new(OnceLock::<Weak<Context>>::new());
+    let router = routes()
+        .with_state(state)
+        .layer(axum::Extension(slot.clone()));
+    let count = post_json(router.clone(), "/v1/messages/count_tokens", body.clone()).await;
+    assert_eq!(count.status(), StatusCode::BAD_REQUEST);
+    let error = body_json(count).await;
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("count_tokens"),
+        "{error}"
+    );
+    assert!(mock.intake.is_empty());
+    // Each 1x1 image resizes to 8x8 with four merged vision tokens.
+    let ctx = Arc::new(Context {
+        family: sglang_mm::registry::pipeline_from_spec(
+            r#"{"family":"qwen_vl",
+            "image_token_id":1,"patch_size":2,"merge_size":2,"temporal_patch_size":2,
+            "min_pixels":64,"max_pixels":1024,
+            "image_mean":[0.0,0.0,0.0],"image_std":[1.0,1.0,1.0]}"#,
+        )
+        .unwrap(),
+        tokenizer: Some(tokenizer),
+        sidecar: Default::default(),
+        feature_shm: false,
+        cache: Some(sglang_mm::cache::MmPreprocessCache::new(16384)),
+    });
+    slot.set(Arc::downgrade(&ctx)).unwrap();
+    let count = post_json(router.clone(), "/v1/messages/count_tokens", body.clone()).await;
+    let counted = body_json(count).await;
+    // The worker keeps the tokenizer's BOS, two quoted pads and four
+    // separators. Only the two real slots expand to four tokens apiece.
+    assert_eq!(counted["input_tokens"], 15, "{counted}");
+    assert_eq!(ctx.cache.as_ref().unwrap().len(), 2);
+    assert!(mock.intake.is_empty(), "counts cannot submit a generation");
+
+    let served = post(router.clone(), body.clone()).await;
+    let (rid, sink, mut generated) = take_generate(&mock).await;
+    let prompt = generated.text.as_ref().unwrap();
+    assert!(
+        prompt.contains("before") && prompt.contains("after <|image_pad|>"),
+        "{prompt}"
+    );
+    let mm = generated.mm.as_ref().unwrap();
+    assert_eq!(
+        mm.image_slots.as_deref().unwrap(),
+        [false, true, true, false]
+    );
+    let data = mm.image_data.as_ref().unwrap();
+    let urls = data.as_array().unwrap();
+    assert_eq!(urls.len(), 2);
+    assert_eq!(
+        urls[0].as_str().unwrap(),
+        format!("data:image/png;base64,{png}")
+    );
+    assert_eq!(
+        urls[1].as_str().unwrap(),
+        format!("data:image/jpeg;base64,{jpeg}")
+    );
+    // Run the submitted request through the real worker using the same warm
+    // processor. It alone parks features for the scheduler.
+    let (tx, rx) = flume::unbounded();
+    let (tm, events) = flume::unbounded();
+    tx.send(MmRequest {
+        rid: rid.clone(),
+        work: generated.take_mm_work(),
+    })
+    .unwrap();
+    drop(tx);
+    MmWorker::new(rx, tm, ctx.clone()).run();
+    let TmEvent::MmEncoded { input_ids, .. } = events.recv().unwrap() else {
+        panic!("worker rejected the image history")
+    };
+    assert_eq!(counted["input_tokens"], input_ids.len());
+    assert_eq!(
+        ctx.sidecar.take(rid.as_str()).unwrap().offsets,
+        [(3, 6), (8, 11)]
+    );
+    drop(ctx);
+    assert!(slot.get().unwrap().upgrade().is_none());
+    let expired = post_json(router, "/v1/messages/count_tokens", body).await;
+    assert_eq!(expired.status(), StatusCode::BAD_REQUEST);
+
+    sink.try_send(chunk(rid.as_str(), "ok", true)).unwrap();
+    assert_eq!(served.await.unwrap().status(), StatusCode::OK);
 }
