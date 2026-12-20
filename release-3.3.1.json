@@ -2,10 +2,11 @@
   "schema": "release-notes/3.3.1",
   "version": "3.3.1",
   "status": {
-    "is_draft": true,
-    "published": false,
-    "publication_approved": false,
-    "release_url": "https://github.com/jpezzulli/pennyroyal/releases/tag/pennyroyal-v3.3.1"
+    "is_draft": false,
+    "published": true,
+    "publication_approved": true,
+    "release_url": "https://github.com/jpezzulli/pennyroyal/releases/tag/pennyroyal-v3.3.1",
+    "published_date": "2026-12-19"
   },
   "source": {
     "previous_release_tag": "pennyroyal-v3.3.0",
@@ -42,7 +43,8 @@
     },
     "batch_preflight_fix": "55636405c454a9e2fa6102aef836702c68f08cb2",
     "proxy_precedence_fix": "c51a7205d6206e622ada14d76e4f6a5509c8fcf3",
-    "ipv6_bypass_fix": "78de6c58c8eb058d7807e2858a6267e6354d12ba"
+    "ipv6_bypass_fix": "78de6c58c8eb058d7807e2858a6267e6354d12ba",
+    "integrated_runtime_commit": "859ba0325a1939505dab83cea4588428583305d5"
   },
   "changes": [
     "Restore Codex startup, history replay, page context, image input and tool results on the stateless Responses API.",
@@ -334,6 +336,12 @@
         "init": true,
         "stop_timeout_s": 120,
         "stop_elapsed_s": 13.8
+      },
+      "release_tag": "ghcr.io/jpezzulli/sglang-rtxpro6000:v3.3.1",
+      "promotion": {
+        "workflow": "https://github.com/jpezzulli/pennyroyal/actions/runs/50569357387",
+        "rebuilt": false,
+        "verified_index_digest": "sha256:316871ad94783da6d08129f1cb530c9f210a44beb14088d9661b07696fc0aec2"
       }
     }
   },
@@ -342,109 +350,110 @@
       "number": 306,
       "url": "https://github.com/jpezzulli/pennyroyal/pull/306",
       "change": "Restore stateless Codex Responses compatibility",
-      "disposition": "open"
+      "disposition": "merged"
     },
     {
       "number": 307,
       "url": "https://github.com/jpezzulli/pennyroyal/pull/307",
       "change": "Update version and image defaults and refresh package provenance",
-      "disposition": "open"
+      "disposition": "merged"
     },
     {
       "number": 308,
       "url": "https://github.com/jpezzulli/pennyroyal/pull/308",
       "change": "Update the release notes, setup guides and measurements",
-      "disposition": "draft"
+      "disposition": "merged"
     },
     {
       "number": 310,
       "url": "https://github.com/jpezzulli/pennyroyal/pull/310",
       "change": "Preserve standalone Codex page context when replaying Responses history",
-      "disposition": "open"
+      "disposition": "merged"
     },
     {
       "number": 311,
       "url": "https://github.com/jpezzulli/pennyroyal/pull/311",
       "change": "Restore Codex replay, multimodal input and Claude Code tool semantics in the Rust frontend",
-      "disposition": "open"
+      "disposition": "merged"
     },
     {
       "number": 312,
       "url": "https://github.com/jpezzulli/pennyroyal/pull/312",
       "change": "Accept Claude Code thinking updates without disclosing private reasoning",
-      "disposition": "open"
+      "disposition": "merged"
     },
     {
       "number": 313,
       "url": "https://github.com/jpezzulli/pennyroyal/pull/313",
       "change": "Preserve Chat finish reasons on capped tool calls",
-      "disposition": "open"
+      "disposition": "merged"
     },
     {
       "number": 314,
       "url": "https://github.com/jpezzulli/pennyroyal/pull/314",
       "change": "Restore Chat Completions stop and generation controls",
-      "disposition": "open"
+      "disposition": "merged"
     },
     {
       "number": 315,
       "url": "https://github.com/jpezzulli/pennyroyal/pull/315",
       "change": "Restore min_p and repetition_penalty for Chat Completions",
-      "disposition": "open"
+      "disposition": "merged"
     },
     {
       "number": 316,
       "url": "https://github.com/jpezzulli/pennyroyal/pull/316",
       "change": "Keep fenced Qwen tool examples literal in Chat, Responses and Messages",
-      "disposition": "open"
+      "disposition": "merged"
     },
     {
       "number": 317,
       "url": "https://github.com/jpezzulli/pennyroyal/pull/317",
       "change": "Preserve separate Chat cache keys through the Rust scheduler handoff",
-      "disposition": "open"
+      "disposition": "merged"
     },
     {
       "number": 318,
       "url": "https://github.com/jpezzulli/pennyroyal/pull/318",
       "change": "Restore final assistant continuation and carry Qwen reasoning context in Chat",
-      "disposition": "open"
+      "disposition": "merged"
     },
     {
       "number": 319,
       "url": "https://github.com/jpezzulli/pennyroyal/pull/319",
       "change": "Join multipart Chat tool text with spaces before template rendering",
-      "disposition": "open"
+      "disposition": "merged"
     },
     {
       "number": 320,
       "url": "https://github.com/jpezzulli/pennyroyal/pull/320",
       "change": "Restore Chat reasoning delivery controls while keeping tool parsing separate",
-      "disposition": "open"
+      "disposition": "merged"
     },
     {
       "number": 321,
       "url": "https://github.com/jpezzulli/pennyroyal/pull/321",
       "change": "Restore optional Chat usage flags and assistant history alias precedence",
-      "disposition": "open"
+      "disposition": "merged"
     },
     {
       "number": 322,
       "url": "https://github.com/jpezzulli/pennyroyal/pull/322",
       "change": "Carry the media URL policy into bounded Rust downloads and validate each redirect",
-      "disposition": "open"
+      "disposition": "merged"
     },
     {
       "number": 323,
       "url": "https://github.com/jpezzulli/pennyroyal/pull/323",
       "change": "Prefetch HTTP images in Chat, Responses, Messages and token counts",
-      "disposition": "open"
+      "disposition": "merged"
     },
     {
       "number": 324,
       "url": "https://github.com/jpezzulli/pennyroyal/pull/324",
       "change": "Check Codex, Claude Code, Pi and Open WebUI in full qualification",
-      "disposition": "open"
+      "disposition": "merged"
     }
-  ]
+  ],
+  "publication_pr": "https://github.com/jpezzulli/pennyroyal/pull/308"
 }
