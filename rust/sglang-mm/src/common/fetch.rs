@@ -258,7 +258,7 @@ fn origin(url: &Url) -> String {
 fn origin_of(url: &str) -> String {
     match Url::parse(url) {
         Ok(parsed) => origin(&parsed),
-        // Unparseable (a malformed client URL, or a transport's own text):
+        // For a malformed client URL or a transport error message,
         // keep scheme + authority, cut at the first path/query/fragment
         // delimiter, and drop any userinfo — never echo back what came after.
         Err(_) => {
