@@ -16,16 +16,17 @@ record](release-3.3.1.json) names the image identity.
 The 3.3.0 native run used xhigh reasoning and 48 GB of HiCache. The 3.3.0
 container used medium reasoning and 32 GB. Both explicitly disabled NIXL.
 
-[3.3.1](RELEASE_NOTES_3.3.1.md) corrects the stateless Responses API. We tested
-Codex 0.179.0 with streaming, a follow-up and a local shell tool. The server
-accepts the encrypted-reasoning include but returns no encrypted content.
-Hosted OpenAI web search remains unsupported.
+The [3.3.1 native checks](RESULTS.md#penny-royal-331) covered Codex,
+Claude Code, Open WebUI and Pi on one GPU. Responses is stateless.
+Keep conversation history in your client. Penny accepts the encrypted
+reasoning include without returning encrypted content. Hosted OpenAI web
+search remains unsupported. [Client settings](CONFIGURATION.md#codex-and-claude-code)
 
 ## Images in chat
 
-Send PNG or JPEG images as inline base64 data URLs in user messages.
-The Rust Chat Completions endpoint rejects remote URLs, video, audio and
-file parts. Python preprocessing settings do not control the Rust image cache.
+Send PNG or JPEG images inline or by [HTTP or HTTPS URL](CONFIGURATION.md#image-urls).
+The Rust Chat Completions endpoint rejects video, audio and file parts.
+Python preprocessing settings do not control the Rust image cache.
 
 ## Memory and startup
 

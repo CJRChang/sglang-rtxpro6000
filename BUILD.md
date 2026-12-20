@@ -110,7 +110,7 @@ export SGLANG_BUILD_RUST_EXTS=_server   # the editable rebuild builds the Rust H
 ### From 3.3.0
 
 Rebuild the Rust HTTP server in the same checkout and virtual environment.
-Checking out the tag alone leaves the old Responses handler installed.
+Checking out the tag alone leaves the old API handlers installed.
 The common steps above select `_server`. Keep your existing FlashInfer build,
 Rust cache tree and W4 libraries.
 
@@ -120,7 +120,8 @@ uv pip install --no-build-isolation --no-deps --reinstall-package sglang -e pyth
 ```
 
 Restart with your existing settings. Look for **Penny Royal 3.3.1** and
-[check the Responses endpoint](RUN.md#check-codex-compatibility).
+[check the Responses endpoint](RUN.md#check-codex-compatibility). See the
+[Codex and Claude Code settings](CONFIGURATION.md#codex-and-claude-code) before reconnecting.
 You can skip the remaining build steps for this upgrade.
 
 ### From 3.2.2

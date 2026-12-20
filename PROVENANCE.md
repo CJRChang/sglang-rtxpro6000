@@ -6,9 +6,9 @@
 |---|---|
 | Upstream | `https://github.com/sgl-project/sglang.git` |
 | Public documentation and distribution branch | `pennyroyal-main-sm120-final`; continues above the runtime release tag |
-| Current release | [Penny Royal 3.3.1](https://github.com/jpezzulli/pennyroyal/releases/tag/pennyroyal-v3.3.1) · [Codex compatibility and upgrade](RELEASE_NOTES_3.3.1.md) · [Release record](release-3.3.1.json) |
-| 3.3.1 native source | [Responses fix](https://github.com/jpezzulli/pennyroyal/pull/306) at `9be2daa398d`. On December 19, Codex 0.179.0 streamed a response, recalled earlier text and used a shell tool result. All 43 focused Rust tests passed. |
-| 3.3.1 packaging | [Build 50524818150](https://github.com/jpezzulli/pennyroyal/actions/runs/50524818150) uses `09c26d2a032`. The [new native capture](docker/pennyroyal/native-baseline.json) matches all 232 package versions from 3.3.0. |
+| Current release | [Penny Royal 3.3.1](https://github.com/jpezzulli/pennyroyal/releases/tag/pennyroyal-v3.3.1) · [Client compatibility and upgrade](RELEASE_NOTES_3.3.1.md) · [Release record](release-3.3.1.json) |
+| 3.3.1 native source | [`332aa244c55`](https://github.com/jpezzulli/pennyroyal/commit/332aa244c55cc3bd11829b664323d7673b53c2bd) includes the [original Responses fix](https://github.com/jpezzulli/pennyroyal/pull/306) and subsequent client and media fixes. [December 19 results](RESULTS.md#penny-royal-331) cover one GPU. |
+| 3.3.1 packaging | [Build 50559775765](https://github.com/jpezzulli/pennyroyal/actions/runs/50559775765) uses [`95d472b08f0`](https://github.com/jpezzulli/pennyroyal/commit/95d472b08f0251b0b8a7d9986a024c8e96a190f6). The [native inventory](docker/pennyroyal/native-baseline.json) matches all 232 package versions from 3.3.0. |
 | 3.3.0 release | [Penny Royal 3.3.0](https://github.com/jpezzulli/pennyroyal/releases/tag/pennyroyal-v3.3.0) · [Notes and contributors](RELEASE_NOTES_3.3.md) · [Release record](release-3.3.json) |
 | 3.3 native source | [Focused qualification](RESULTS.md#qualification-by-revision) at `50338b41558`. The final launcher and image use `d0a6793f592`, with strict thinking on the single `next` profile. |
 | 3.3 dependencies | [December 18 baseline](https://github.com/jpezzulli/pennyroyal/blob/pennyroyal-v3.3.0/docker/pennyroyal/native-baseline.json) · Python 3.12.13, CUDA 13.4, FlashInfer 0.7.5.post1. Of 232 native packages, 14 development tools stay out of the image. The image adds `types-PyYAML` for 219 installed packages. [Exact package and build identities](release-3.3.json) |

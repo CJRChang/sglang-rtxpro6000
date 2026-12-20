@@ -10,15 +10,15 @@
   "source": {
     "previous_release_tag": "pennyroyal-v3.3.0",
     "previous_release_commit": "6695a87f3334fc6868dfbcb315429baa9ca27c95",
-    "native_qualified": "9be2daa398d82568cac74d54bd0e5c329a018a18",
-    "native_tree": "84a3817483d4eb1630f6d728aa2233e510dadba2",
+    "native_qualified": "332aa244c55cc3bd11829b664323d7673b53c2bd",
+    "native_tree": "87670e124df82797f033dd9fdfe77811a1fb62aa",
     "accepted": "2026-12-19",
-    "image_build_revision": "09c26d2a0320fdc4ab5605eee82b5d54dbb4167e",
-    "image_build_tree": "4676609ddf6e4d459c0840d55dfd58422fdd6ecb",
+    "image_build_revision": "95d472b08f0251b0b8a7d9986a024c8e96a190f6",
+    "image_build_tree": "04ea7404c21fa06c51a3ddd7382eb662e1b98981",
     "release_tag": "pennyroyal-v3.3.1",
     "dependency_baseline": {
       "pins": "docker/pennyroyal/native-baseline.json",
-      "pins_sha256": "8fdc9330770df5baea31edf97768166d59d15ae5933ae97e4e16a62d6742879a",
+      "pins_sha256": "330a2bddab93b78adaf39f837c68908a712935d26a458c2f232e2715ee9a46ba",
       "python": "3.12.13",
       "platform": "linux-x86_64",
       "inspected": "2026-12-19",
@@ -35,23 +35,28 @@
       "distribution": "flashinfer_python[cu13]==0.7.5.post1",
       "sm120_aot_module": "flashinfer/data/aot/fused_moe_120/fused_moe_120.so",
       "sm120_aot_sha256": "5561e4cccf43bfc9a7ec40940b089beeeefbb769509603b9622f2c307e0904de"
+    },
+    "rust": {
+      "cargo_lock_sha256": "1437125babaf0e7d5c6c80df805c6eebfe8fdfa51b26947481f4b3119892e93b",
+      "media_dependencies": "sglang-mm now uses reqwest, flate2 and url directly. The crate versions were already in Cargo.lock."
     }
   },
   "changes": [
-    "Accept client_metadata without sending it to the model or echoing it in Responses output.",
-    "Allow reasoning.encrypted_content in include without returning encrypted reasoning.",
-    "Preserve ordinary metadata and reject unknown parameters, other include values and unsupported hosted tools."
+    "Restore Codex startup, history replay, page context, image input and tool results on the stateless Responses API.",
+    "Handle Claude Code thinking updates, deferred tools, mixed tool results and image token accounting.",
+    "Honor Chat stops, sampling, reasoning delivery, assistant continuation and usage options. Preserve multipart spacing, tool arguments and literal examples.",
+    "Separate Chat cache entries by cache_salt and extra_key.",
+    "Fetch remote images before dispatch. Check the configured host policy on redirects and enforce byte limits."
   ],
   "native_qualification": {
     "date": "2026-12-19",
-    "source": "9be2daa398d82568cac74d54bd0e5c329a018a18",
+    "source": "332aa244c55cc3bd11829b664323d7673b53c2bd",
     "profile": "next",
     "hardware": "RTX PRO 6000 Blackwell 96 GB",
     "tp_size": 1,
     "kv_dtype": "fp8_e4m3",
     "gpu_kv_tokens": 1513408,
     "host_kv_tokens": 2591680,
-    "responses_tests_passed": 43,
     "reproduced_3_3_0_http_400": true,
     "codex": {
       "version": "0.179.0",
@@ -59,11 +64,137 @@
       "follow_up_recall": true,
       "shell_tool_execution": true,
       "tool_result_consumed": true,
-      "hosted_web_search_supported": false
-    }
+      "hosted_web_search_supported": false,
+      "history_items_replayed": 37,
+      "attachments": true,
+      "view_image": true,
+      "resume": true,
+      "hosted_search_setting": "disabled"
+    },
+    "model": "OrcaRouter Qwen3.8 Flash-Next ModelOpt NVFP4",
+    "mtp_policy": "fixed-w4",
+    "scale_mode": "packed",
+    "reasoning": "xhigh",
+    "max_requests": 7,
+    "mamba_slots": 36,
+    "mem_fraction_static": 0.97,
+    "hicache_gb": 48,
+    "nixl": "off",
+    "initial_responses_checks": {
+      "source": "9be2daa398d82568cac74d54bd0e5c329a018a18",
+      "tests_passed": 43
+    },
+    "assembly_tests": {
+      "rust_focused_passed": 80,
+      "format_and_diff": "passed"
+    },
+    "claude_code": {
+      "version": "2.1.353",
+      "streaming": true,
+      "resume": true,
+      "read_tool": true,
+      "thinking_updates": true,
+      "deferred_tools": true,
+      "image_token_counts": {
+        "user": 682,
+        "tool": 711,
+        "warm_total": 946,
+        "warm_cached": 896
+      }
+    },
+    "open_webui": {
+      "version": "0.14.0",
+      "streaming": true,
+      "follow_up": true,
+      "typed_tool_and_recall": true,
+      "user_and_tool_images": true,
+      "literal_tool_examples": true
+    },
+    "pi": {
+      "via": "Penny Executor",
+      "shell_calls": 1,
+      "result_matched": true
+    },
+    "chat_prefix_test": {
+      "repeat_hits": 1472,
+      "different_cache_salt_hits": 0,
+      "different_extra_key_hits": 0
+    },
+    "image_url_test": {
+      "inline_and_redirected_tokens": 681,
+      "chat_choices": 2,
+      "shared_downloads": 1,
+      "routes": [
+        "Chat Completions",
+        "Responses",
+        "Messages",
+        "count_tokens"
+      ]
+    },
+    "long_context": {
+      "input_tokens": 493837,
+      "images": 4,
+      "keys_recovered": 3,
+      "slide_titles_in_order": 4,
+      "passes": [
+        {
+          "cached_tokens": 0,
+          "scheduler_prefill_s": 33.769,
+          "prefill_tok_s": 14624,
+          "ttft_s": 36.129
+        },
+        {
+          "cached_tokens": 0,
+          "scheduler_prefill_s": 35.046,
+          "prefill_tok_s": 14091,
+          "ttft_s": 37.264
+        },
+        {
+          "cached_tokens": 493824,
+          "ttft_s": 5.152
+        }
+      ]
+    },
+    "generation": {
+      "method": "Native journal, elapsed-weighted complete intervals at full occupancy. Concurrent rates are aggregate.",
+      "runs_per_concurrency": 1,
+      "requests_completed_normally": 18,
+      "retractions": 0,
+      "ooms": 0,
+      "automatic_restarts": 0,
+      "samples": [
+        {
+          "concurrency": 1,
+          "mean_tok_s": 224.64,
+          "sampled_peak_tok_s": 343.29,
+          "intervals": 210
+        },
+        {
+          "concurrency": 4,
+          "mean_tok_s": 564.41,
+          "sampled_peak_tok_s": 799.19,
+          "intervals": 179
+        },
+        {
+          "concurrency": 6,
+          "mean_tok_s": 691.83,
+          "sampled_peak_tok_s": 820.95,
+          "intervals": 135
+        },
+        {
+          "concurrency": 7,
+          "mean_tok_s": 750.2,
+          "sampled_peak_tok_s": 1051.54,
+          "intervals": 152
+        }
+      ]
+    },
+    "observations": [
+      "The model generated extra arguments for a tool with an empty schema. The generated token IDs already contained those arguments. No parser regression established."
+    ]
   },
   "release_checks": {
-    "version_banner": "Penny Royal 3.3.1 | source 09c26d2a03",
+    "version_banner": "Penny Royal 3.3.1 | source 95d472b08f",
     "setup_parity_and_workflow": {
       "tests_passed": 307,
       "subtests_passed": 280,
@@ -75,13 +206,13 @@
     "source_release": "pennyroyal-v3.3.0",
     "measurements": "https://github.com/jpezzulli/pennyroyal/blob/pennyroyal-v3.3.0/RESULTS.md#penny-royal-33",
     "measured_date": "2026-12-18",
-    "scope": "Inference, cache and model settings are unchanged. No new performance, full quality, TP2 hardware or NVMe campaign."
+    "scope": "Earlier full reasoning, quality and cache recovery evidence. Fresh 3.3.1 client, image, cache isolation and native performance checks were on TP1. TP2 hardware and NVMe were not requalified."
   },
   "container": {
     "hosted": {
-      "source": "09c26d2a0320fdc4ab5605eee82b5d54dbb4167e",
-      "workflow": "https://github.com/jpezzulli/pennyroyal/actions/runs/50524818150",
-      "build_tag": "ghcr.io/jpezzulli/sglang-rtxpro6000:build-09c26d2a0320fdc4ab5605eee82b5d54dbb4167e",
+      "source": "95d472b08f0251b0b8a7d9986a024c8e96a190f6",
+      "workflow": "https://github.com/jpezzulli/pennyroyal/actions/runs/50559775765",
+      "build_tag": "ghcr.io/jpezzulli/sglang-rtxpro6000:build-95d472b08f0251b0b8a7d9986a024c8e96a190f6",
       "verification": "Pending hosted image verification."
     }
   },
@@ -96,6 +227,102 @@
       "number": 307,
       "url": "https://github.com/jpezzulli/pennyroyal/pull/307",
       "change": "Update version and image defaults and refresh package provenance",
+      "disposition": "open"
+    },
+    {
+      "number": 308,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/308",
+      "change": "Update the release notes, setup guides and measurements",
+      "disposition": "draft"
+    },
+    {
+      "number": 310,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/310",
+      "change": "Preserve standalone Codex page context when replaying Responses history",
+      "disposition": "open"
+    },
+    {
+      "number": 311,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/311",
+      "change": "Restore Codex replay, multimodal input and Claude Code tool semantics in the Rust frontend",
+      "disposition": "open"
+    },
+    {
+      "number": 312,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/312",
+      "change": "Accept Claude Code thinking updates without disclosing private reasoning",
+      "disposition": "open"
+    },
+    {
+      "number": 313,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/313",
+      "change": "Preserve Chat finish reasons on capped tool calls",
+      "disposition": "open"
+    },
+    {
+      "number": 314,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/314",
+      "change": "Restore Chat Completions stop and generation controls",
+      "disposition": "open"
+    },
+    {
+      "number": 315,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/315",
+      "change": "Restore min_p and repetition_penalty for Chat Completions",
+      "disposition": "open"
+    },
+    {
+      "number": 316,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/316",
+      "change": "Keep fenced Qwen tool examples literal in Chat, Responses and Messages",
+      "disposition": "open"
+    },
+    {
+      "number": 317,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/317",
+      "change": "Preserve separate Chat cache keys through the Rust scheduler handoff",
+      "disposition": "open"
+    },
+    {
+      "number": 318,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/318",
+      "change": "Restore final assistant continuation and carry Qwen reasoning context in Chat",
+      "disposition": "open"
+    },
+    {
+      "number": 319,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/319",
+      "change": "Join multipart Chat tool text with spaces before template rendering",
+      "disposition": "open"
+    },
+    {
+      "number": 320,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/320",
+      "change": "Restore Chat reasoning delivery controls while keeping tool parsing separate",
+      "disposition": "open"
+    },
+    {
+      "number": 321,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/321",
+      "change": "Restore optional Chat usage flags and assistant history alias precedence",
+      "disposition": "open"
+    },
+    {
+      "number": 322,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/322",
+      "change": "Carry the media URL policy into bounded Rust downloads and validate each redirect",
+      "disposition": "open"
+    },
+    {
+      "number": 323,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/323",
+      "change": "Prefetch HTTP images in Chat, Responses, Messages and token counts",
+      "disposition": "open"
+    },
+    {
+      "number": 324,
+      "url": "https://github.com/jpezzulli/pennyroyal/pull/324",
+      "change": "Check Codex, Claude Code, Pi and Open WebUI in full qualification",
       "disposition": "open"
     }
   ]

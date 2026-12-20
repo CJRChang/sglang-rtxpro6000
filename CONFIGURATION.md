@@ -141,9 +141,8 @@ controls the pinned HiCache pool in host RAM.
 
 ### Shared image preprocessing cache
 
-The Rust Chat Completions endpoint accepts inline JPEG and PNG data URLs
-in user messages. Its image workers run on CPU and their cache defaults
-off. Remote URLs, audio, video and file parts are unsupported.
+The Rust server processes PNG and JPEG images on CPU. Its image cache
+defaults off. Send images inline or by [HTTP or HTTPS URL](#image-urls).
 
 The setup files still accept the Python preprocessing settings
 `SGLANG_MM_PREPROCESS_DEVICE`, `PENNY_MM_PREPROCESS_CACHE_DIR` and
@@ -151,6 +150,28 @@ The setup files still accept the Python preprocessing settings
 a second GPU or enable its image cache. Leave the device at `cpu` and
 the cache pair blank for a new installation. A saved directory requires
 a positive budget in MiB.
+
+### Image URLs
+
+Chat Completions, Responses, Messages and Messages token counting accept
+HTTP and HTTPS image URLs. The server fetches the image, so the address
+must be reachable from the server or container. You can also send the
+image inline.
+
+By default the server allows downloads from any host and limits each
+file to 64 MiB. To restrict downloads, add these server flags inside
+`launch_args=(serve ...)` in your native `serve-flash-next-frspec.sh` or
+mounted Docker `config/start-flash-next-frspec.sh`, then restart.
+
+```text
+--allowed-media-domains images.example.org cdn.example.org
+--media-url-max-file-size-mb 32
+```
+
+Replace the example names with exact hostnames, without schemes, paths or
+ports. Each redirect must also point to an allowed host. The size setting
+is in MiB per file. A value of `0` removes that cap. The request still has
+a total download limit.
 
 ## Speculation and precision escape hatches
 
@@ -180,8 +201,9 @@ tools should check each name and argument against its allowed tools.
 Use the model ID returned by `/v1/models`. The default is `pennyroyal`.
 Codex uses the Responses API at `/v1/responses`. Set its provider base URL
 to the server URL ending in `/v1`. Keep history on the client with
-`store=false`. Use a client-side search tool such as Tavily for web access.
-Penny cannot execute a hosted OpenAI search.
+`store=false`. Set `web_search = "disabled"` in the Codex profile you use
+with Penny. Codex can otherwise advertise a hosted OpenAI search tool that
+Penny cannot run. A client-side search tool such as Tavily still works.
 
 Claude Code uses the server root as its base URL. For a server that requires
 a key, supply the key through `ANTHROPIC_AUTH_TOKEN` using your normal secret
@@ -203,10 +225,12 @@ Keep the model name exact. Adding `[1m]` changes the requested model ID.
 See [Claude Code model configuration](https://code.claude.com/docs/en/model-config)
 and [gateway credentials](https://code.claude.com/docs/en/llm-gateway-connect).
 
-Both adapters accept inline PNG and JPEG images in user messages and tool
-results. Responses uses `input_image` with a data URL. Messages uses an
-`image` block with a base64 source. Remote image URLs and file references
-are unsupported. Messages can constrain a text response to a JSON schema or
+Both adapters accept PNG and JPEG images in user messages and tool results.
+Responses uses `input_image` with a data URL or an [image URL](#image-urls).
+Messages uses an `image` block with a `base64` or `url` source. File
+references are unsupported.
+
+Messages can constrain a text response to a JSON schema or
 apply a tool constraint. Send those requests separately. With
 `thinking.display` set to `omitted` or `updates`, Penny keeps reasoning
 private. Flash-Next does not generate separate progress summaries.

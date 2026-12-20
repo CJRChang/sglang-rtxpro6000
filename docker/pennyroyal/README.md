@@ -120,9 +120,9 @@ The configurator writes the policy into the startup file. Compose reads
 `PENNY_MTP_POLICY` from its environment. Each policy uses a separate NIXL
 cache namespace. Changing policy leaves the previous cache on disk.
 
-For Chat Completions, send images as base64 PNG or JPEG data URLs in user
-messages. The Rust server rejects remote URLs, video, audio and file parts.
-Its image cache is off by default. The `PENNY_MM_PREPROCESS_CACHE_DIR` and
+Send PNG and JPEG images inline or by [HTTP or HTTPS URL](../../CONFIGURATION.md#image-urls).
+Remote images must be reachable from inside the container. The Rust
+image cache is off by default. The `PENNY_MM_PREPROCESS_CACHE_DIR` and
 `PENNY_MM_PREPROCESS_CACHE_SIZE_MB` settings apply to Python preprocessing
 and do not enable the Rust cache.
 

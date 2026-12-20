@@ -1,10 +1,8 @@
 # Penny Royal release history
 
-## 3.3.1 — Codex compatibility
+## 3.3.1 — Client compatibility
 
-The Rust Responses API accepts the two fields that blocked Codex before
-generation in 3.3.0. Codex 0.179.0 passed streaming, conversation recall
-and a shell tool round trip on the native server.
+Restores Codex history replay, Claude Code thinking and tool handling, and image input across all three APIs. Chat Completions again honors sampling, stop and reasoning controls and keeps separate cache keys isolated. We tested the native server with Codex, Claude Code, Open WebUI and Pi.
 
 [Update instructions](RELEASE_NOTES_3.3.1.md#update) · [Release record](release-3.3.1.json)
 

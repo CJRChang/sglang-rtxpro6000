@@ -17,9 +17,11 @@ Two-GPU FR-Spec uses the model’s default scales and 0.94. It retains the tiere
 
 The only 3.3 profile is `next`. Both GPU configurations use strict thinking. The [3.2.2 release](https://github.com/jpezzulli/pennyroyal/releases/tag/pennyroyal-v3.2.2) retains the previous launchers for full-vocabulary drafting, 27B and DFlash2.
 
-## 3.3.1 Codex compatibility
+## 3.3.1 client compatibility
 
-The stateless Responses API accepts `client_metadata` without forwarding it and accepts the `reasoning.encrypted_content` include without returning encrypted reasoning. Normal `metadata` is preserved. Hosted web search remains unsupported. The native Codex 0.179.0 check covered streaming, conversation recall and shell tool execution. From 3.3.0, rebuild the Rust HTTP module or switch to the 3.3.1 image.
+Native tests covered Codex, Claude Code, Open WebUI and Pi. From 3.3.0, rebuild the Rust HTTP module or switch to the 3.3.1 image. The stateless Responses API accepts Codex client metadata and encrypted reasoning requests without returning encrypted content. Keep hosted OpenAI search disabled. [Client settings](CONFIGURATION.md#codex-and-claude-code) · [Image URLs and download limits](CONFIGURATION.md#image-urls)
+
+Chat Completions again honors sampling, stopping and reasoning options. The [December 19 native run](RESULTS.md#penny-royal-331) on `332aa244c55` measured 224.64 tok/s for one request and 750.20 tok/s across seven. The GPU held 1,513,408 KV tokens. The 493,837-token input with four images took 36.13 and 37.26 seconds to first token on two cold passes and 5.15 seconds on replay.
 
 ## 3.3.0 qualification
 

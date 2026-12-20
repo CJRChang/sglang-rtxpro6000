@@ -96,7 +96,7 @@ and all [width policies](CONFIGURATION.md#speculation-width-policy).
 - [Grafana Live](configs/pennyroyal/GRAFANA-LIVE.md) is optional. In
   Advanced, enter the push URL and the path to the token file. Enter
   `none` for the destination to clear a saved pair.
-- The Rust chat server accepts [inline PNG and JPEG images](LIMITATIONS.md#images-in-chat).
+- The Rust chat server accepts [inline and remote images](CONFIGURATION.md#image-urls).
   The Python preprocessing options do not control the Rust image cache.
 
 See the [configuration reference](CONFIGURATION.md) for setting names,

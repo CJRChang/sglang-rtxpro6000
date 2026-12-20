@@ -312,10 +312,10 @@ defaults. [Measured capacities](MEMORY-AND-PERSISTENCE.md#what-fit-in-322)
 
 ## Images in chat
 
-Send PNG or JPEG data as inline base64 image URLs in user messages.
-The Rust frontend rejects remote image URLs, audio, video and file parts.
-The Python media-device and disk-cache settings do not select the Rust
-image worker or its cache. [Media settings](CONFIGURATION.md#gpus-tp-and-media)
+For Chat Completions, send a PNG or JPEG in an `image_url` part. Use an
+inline data URL or an HTTP or HTTPS URL the server can reach. The Rust
+worker processes images on CPU. [Download limits and allowed hosts](CONFIGURATION.md#image-urls)
+· [Codex and Claude Code settings](CONFIGURATION.md#codex-and-claude-code)
 
 ## Optional host and launcher controls
 
