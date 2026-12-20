@@ -7,7 +7,7 @@ When we moved the API server to Rust in 3.3.0, we missed some of the ways client
 - **Codex** can reopen conversations containing page selections, attachments and earlier tool results. The Responses API accepts the metadata and reasoning options Codex sends. Client metadata stays out of the prompt and reply.
 - **Claude Code** can use deferred tools, read images and resume a conversation with thinking enabled. Image token counts include cached input. When the client requests thinking updates, Penny keeps the reasoning private.
 - **Chat Completions** again honors stop conditions, minimum output length, `min_p`, repetition penalty and reasoning controls. Tool examples inside Markdown fences stay literal. Changing `cache_salt` or `extra_key` keeps conversations in separate cache namespaces.
-- **Images** can arrive inline or by HTTP or HTTPS URL. The server checks each redirect against the configured host list. On `/generate`, it checks every request in a batch for too many images before starting any downloads. [Image settings](CONFIGURATION.md#image-urls)
+- **Images** can arrive inline or by HTTP or HTTPS URL. The server checks each redirect against the configured host list and honors lowercase `no_proxy` overrides. On `/generate`, it checks every request in a batch for too many images before starting any downloads. [Image settings](CONFIGURATION.md#image-urls)
 
 ## What we tested
 

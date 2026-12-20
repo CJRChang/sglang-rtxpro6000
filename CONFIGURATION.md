@@ -173,6 +173,10 @@ ports. Each redirect must also point to an allowed host. The size setting
 is in MiB per file. A value of `0` removes that cap. The request still has
 a total download limit.
 
+If the server uses a proxy, a nonblank `no_proxy` takes precedence over
+`NO_PROXY`. Penny uses the uppercase list only when the lowercase value
+is missing or blank. It checks each redirect separately.
+
 ## Speculation and precision escape hatches
 
 | Setting | Default | Notes |

@@ -13,8 +13,8 @@
     "native_qualified": "332aa244c55cc3bd11829b664323d7673b53c2bd",
     "native_tree": "87670e124df82797f033dd9fdfe77811a1fb62aa",
     "accepted": "2026-12-19",
-    "image_build_revision": "63ecae772b57cfef477f32aca431c415561b659d",
-    "image_build_tree": "ddf4b28377ba202e6fc67f9535a25fe1f88a39e9",
+    "image_build_revision": "f879c36e1205a84213039df597ab888a56518969",
+    "image_build_tree": "85589c5f99914f69d3c37c835034aec6260912d5",
     "release_tag": "pennyroyal-v3.3.1",
     "dependency_baseline": {
       "pins": "docker/pennyroyal/native-baseline.json",
@@ -40,7 +40,8 @@
       "cargo_lock_sha256": "1437125babaf0e7d5c6c80df805c6eebfe8fdfa51b26947481f4b3119892e93b",
       "media_dependencies": "sglang-mm now uses reqwest, flate2 and url directly. The crate versions were already in Cargo.lock."
     },
-    "batch_preflight_fix": "55636405c454a9e2fa6102aef836702c68f08cb2"
+    "batch_preflight_fix": "55636405c454a9e2fa6102aef836702c68f08cb2",
+    "proxy_precedence_fix": "c51a7205d6206e622ada14d76e4f6a5509c8fcf3"
   },
   "changes": [
     "Restore Codex startup, history replay, page context, image input and tool results on the stateless Responses API.",
@@ -48,7 +49,8 @@
     "Honor Chat stops, sampling, reasoning delivery, assistant continuation and usage options. Preserve multipart spacing, tool arguments and literal examples.",
     "Separate Chat cache entries by cache_salt and extra_key.",
     "Fetch remote images before dispatch. Check the configured host policy on redirects and enforce byte limits.",
-    "Reject an over-limit native /generate batch before fetching media for any member."
+    "Reject an over-limit native /generate batch before fetching media for any member.",
+    "Use the lowercase no_proxy bypass list before NO_PROXY for image downloads."
   ],
   "native_qualification": {
     "date": "2026-12-19",
@@ -196,7 +198,7 @@
     ]
   },
   "release_checks": {
-    "version_banner": "Penny Royal 3.3.1 | source 63ecae772b",
+    "version_banner": "Penny Royal 3.3.1 | source f879c36e12",
     "setup_parity_and_workflow": {
       "tests_passed": 307,
       "subtests_passed": 280,
@@ -210,6 +212,18 @@
       "earlier_fetch_workers_before": 1,
       "earlier_fetch_workers_after": 0,
       "prefetch_tests_passed": 8
+    },
+    "image_proxy": {
+      "source": "c51a7205d6206e622ada14d76e4f6a5509c8fcf3",
+      "previous_revision_failed_regression": true,
+      "media_fetch_tests_passed": 39,
+      "scope": "CPU, conflicting lists, blank lowercase and uppercase fallback"
+    },
+    "integrated_media_checks": {
+      "source": "f879c36e1205a84213039df597ab888a56518969",
+      "media_fetch_tests_passed": 39,
+      "prefetch_tests_passed": 8,
+      "scope": "Offline CPU with loopback fixtures"
     }
   },
   "reuse": {
@@ -220,9 +234,9 @@
   },
   "container": {
     "hosted": {
-      "source": "63ecae772b57cfef477f32aca431c415561b659d",
-      "workflow": "https://github.com/jpezzulli/pennyroyal/actions/runs/50561574290",
-      "build_tag": "ghcr.io/jpezzulli/sglang-rtxpro6000:build-63ecae772b57cfef477f32aca431c415561b659d",
+      "source": "f879c36e1205a84213039df597ab888a56518969",
+      "workflow": "https://github.com/jpezzulli/pennyroyal/actions/runs/50562470040",
+      "build_tag": "ghcr.io/jpezzulli/sglang-rtxpro6000:build-f879c36e1205a84213039df597ab888a56518969",
       "verification": "Pending hosted image verification."
     }
   },
