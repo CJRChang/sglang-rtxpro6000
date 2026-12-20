@@ -238,6 +238,7 @@
   "virtualenv": {"version": "21.7.4", "class": "native-dev"},
   "watchfiles": {"version": "1.2.0"},
   "wcwidth": {"version": "0.8.2"},
+  "websockets": {"class": "image-build-addition", "version": "17.3", "note": "uvicorn websocket protocol implementation for /v1/realtime"},
   "wheel": {"version": "0.48.0", "class": "build"},
   "xgrammar": {"version": "0.2.1"},
   "xxhash": {"version": "4.0.1"},
