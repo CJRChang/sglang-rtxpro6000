@@ -55,11 +55,10 @@ pub(super) fn routes() -> Router<Arc<AppState>> {
 }
 
 /// Take one of the chat body's non-OpenAI boolean flags out of it
-/// (`return_token_ids`, `return_prompt_token_ids`): absent is false, as in Python's
-/// `protocol.py`, and anything Pydantic's lax bool coercion would reject — `null`,
-/// `2`, `"maybe"`, a padded string — is invalid, which the caller 400s, the same
-/// answer this route gives for a non-integer `top_k`. Taken, not just read, so the
-/// typed parse below never sees a field its request type does not have.
+/// (`return_token_ids`, `return_prompt_token_ids`, `no_stop_trim`). An absent
+/// flag defaults to false in `protocol.py`. Pydantic's lax bool coercion rejects
+/// `null`, `2`, `"maybe"`, and padded strings. The caller returns a 400 for those
+/// values. Remove the field before the Dynamo request is deserialized.
 fn take_body_flag(body: &mut Value, name: &str) -> Option<bool> {
     let value = match body.as_object_mut().and_then(|fields| fields.remove(name)) {
         None => return Some(false),
@@ -71,6 +70,115 @@ fn take_body_flag(body: &mut Value, name: &str) -> Option<bool> {
         // `pydantic_bool` trims; Pydantic does not, so `" true"` stays invalid.
         Value::String(text) if text.trim() != text.as_str() => None,
         _ => pydantic_bool(&value),
+    }
+}
+
+fn chat_integer(value: &Value) -> Option<i64> {
+    value.as_i64().or_else(|| {
+        value
+            .as_str()
+            .and_then(|text| text.trim().parse::<i64>().ok())
+    })
+}
+
+/// The lax integer inputs used by Python's `min_tokens` and `stop_token_ids`.
+fn generation_control_integer(value: &Value) -> Option<i64> {
+    chat_integer(value).or_else(|| match value {
+        Value::Bool(flag) => Some(i64::from(*flag)),
+        Value::Number(number) if number.is_f64() => {
+            let number = number.as_f64()?;
+            // The positive i64 limit rounds up to 2^63 as f64 and is exclusive.
+            let limit = -(i64::MIN as f64);
+            (number.fract() == 0.0 && (-limit..limit).contains(&number)).then(|| number as i64)
+        }
+        Value::String(text) => {
+            let text = text.trim();
+            let whole = match text.split_once('.') {
+                Some((whole, fraction))
+                    if !fraction.is_empty() && fraction.bytes().all(|digit| digit == b'0') =>
+                {
+                    whole
+                }
+                Some(_) => return None,
+                None => text,
+            };
+            if !whole.contains('_') {
+                return whole.parse().ok();
+            }
+            // Pydantic permits a single underscore between whole-part digits.
+            let digits = whole.trim_start_matches(['+', '-']);
+            if !digits
+                .split('_')
+                .all(|group| !group.is_empty() && group.bytes().all(|digit| digit.is_ascii_digit()))
+            {
+                return None;
+            }
+            whole.replace('_', "").parse().ok()
+        }
+        _ => None,
+    })
+}
+
+/// Sampling controls from Python's ChatCompletionRequest that Dynamo drops.
+#[derive(Default)]
+struct ChatGenerationControls {
+    stop_token_ids: Option<Vec<i64>>,
+    stop_regex: Option<OneOrMany<String>>,
+    regex: Option<String>,
+    min_tokens: i64,
+    no_stop_trim: bool,
+}
+
+impl ChatGenerationControls {
+    fn take(body: &mut Value) -> Result<Self, &'static str> {
+        let no_stop_trim =
+            take_body_flag(body, "no_stop_trim").ok_or("no_stop_trim must be a boolean")?;
+        let Some(fields) = body.as_object_mut() else {
+            return Ok(Self::default());
+        };
+        let min_tokens = fields
+            .remove("min_tokens")
+            .map(|value| generation_control_integer(&value).ok_or("min_tokens must be an integer"))
+            .transpose()?
+            .unwrap_or_default();
+        let stop_token_ids = match fields.remove("stop_token_ids") {
+            None | Some(Value::Null) => None,
+            Some(Value::Array(ids)) => Some(
+                ids.iter()
+                    .map(|id| {
+                        generation_control_integer(id).ok_or("stop_token_ids must contain integers")
+                    })
+                    .collect::<Result<_, _>>()?,
+            ),
+            Some(_) => return Err("stop_token_ids must be an array of integers"),
+        };
+        let stop_regex = serde_json::from_value(fields.remove("stop_regex").unwrap_or_default())
+            .map_err(|_| "stop_regex must be a string or an array of strings")?;
+        let regex =
+            serde_json::from_value::<Option<String>>(fields.remove("regex").unwrap_or_default())
+                .map_err(|_| "regex must be a string")?
+                .filter(|regex| !regex.is_empty());
+        Ok(Self {
+            stop_token_ids,
+            stop_regex,
+            regex,
+            min_tokens,
+            no_stop_trim,
+        })
+    }
+
+    fn apply(self, sampling: &mut SamplingParams) {
+        if let Some(ids) = self.stop_token_ids {
+            // The typed OpenAI `stop` field also accepts an integer array.
+            sampling
+                .stop_token_ids
+                .get_or_insert_with(Vec::new)
+                .extend(ids);
+        }
+        sampling.stop_regex = self.stop_regex;
+        sampling.regex = self.regex;
+        sampling.min_new_tokens = self.min_tokens;
+        sampling.no_stop_trim = self.no_stop_trim;
     }
 }
 
@@ -147,23 +255,12 @@ async fn chat_completions(
     // rejects.
     let request_top_k = match body.get("top_k").filter(|value| !value.is_null()) {
         None => None,
-        Some(value) => {
-            let parsed = value.as_i64().or_else(|| {
-                value
-                    .as_str()
-                    .and_then(|text| text.trim().parse::<i64>().ok())
-            });
-            match parsed {
-                Some(top_k) => Some(top_k),
-                None => {
-                    return openai_error(
-                        StatusCode::BAD_REQUEST,
-                        "top_k must be an integer",
-                        false,
-                    );
-                }
+        Some(value) => match chat_integer(value) {
+            Some(top_k) => Some(top_k),
+            None => {
+                return openai_error(StatusCode::BAD_REQUEST, "top_k must be an integer", false);
             }
-        }
+        },
     };
     // The token-id echo flags come off the RAW body, for the same reason as
     // `chat_template_kwargs` above: the Dynamo request type has no such field, so
@@ -181,6 +278,10 @@ async fn chat_completions(
             "return_prompt_token_ids must be a boolean",
             false,
         );
+    };
+    let generation_controls = match ChatGenerationControls::take(&mut body) {
+        Ok(controls) => controls,
+        Err(message) => return openai_error(StatusCode::BAD_REQUEST, message, false),
     };
     let request: CreateChatCompletionRequest = match serde_json::from_value(body) {
         Ok(request) => request,
@@ -278,21 +379,25 @@ async fn chat_completions(
     let (reasoning_parser, require_reasoning) =
         reasoning_for_prompt(state.server_args.reasoning_parser.as_deref(), &prompt);
 
-    let sampling = match chat_sampling(
-        &request,
-        SamplingDefaults::CHAT,
-        parser.as_deref(),
-        &tool_choice,
-        tools_slice,
-        request.parallel_tool_calls,
-        request_top_k,
-        &state.server_args,
-    ) {
-        Ok(sampling) => sampling,
-        Err(message) => {
-            return openai_error(StatusCode::BAD_REQUEST, message, false);
-        }
-    };
+    let defaults = SamplingDefaults::CHAT
+        .with_model_defaults(&state.server_args.model_config.default_sampling_params);
+    let sampling =
+        match chat_sampling_params(&request, &defaults, request_top_k).and_then(|mut sampling| {
+            generation_controls.apply(&mut sampling);
+            finish_chat_sampling(
+                sampling,
+                parser.as_deref(),
+                &tool_choice,
+                tools_slice,
+                request.parallel_tool_calls,
+                &state.server_args,
+            )
+        }) {
+            Ok(sampling) => sampling,
+            Err(message) => {
+                return openai_error(StatusCode::BAD_REQUEST, message, false);
+            }
+        };
 
     let stream = request.stream.unwrap_or(false);
     if let Some(message) =
@@ -1306,18 +1411,54 @@ pub(in crate::api_server) fn chat_sampling(
     request_top_k: Option<i64>,
     server_args: &ServerArgs,
 ) -> Result<SamplingParams, String> {
-    let mut sampling = chat_sampling_params(
+    let sampling = chat_sampling_params(
         request,
         &defaults.with_model_defaults(&server_args.model_config.default_sampling_params),
         request_top_k,
     )?;
+    finish_chat_sampling(
+        sampling,
+        parser,
+        tool_choice,
+        tools,
+        parallel_tool_calls,
+        server_args,
+    )
+}
+
+fn finish_chat_sampling(
+    mut sampling: SamplingParams,
+    parser: Option<&str>,
+    tool_choice: &DynamoToolChoice,
+    tools: &[ToolDefinition],
+    parallel_tool_calls: Option<bool>,
+    server_args: &ServerArgs,
+) -> Result<SamplingParams, String> {
+    // Resolve a tool constraint separately when the client supplied a regex.
+    // This also preserves any client JSON schema for normal mutual-exclusion validation.
+    let mut tool_sampling = sampling.regex.is_some().then(SamplingParams::default);
     apply_tool_constraint(
-        &mut sampling,
+        tool_sampling.as_mut().unwrap_or(&mut sampling),
         parser,
         tool_choice,
         tools,
         parallel_tool_calls,
     )?;
+    if tool_sampling.is_some_and(|tool| tool.structural_tag.is_some() || tool.json_schema.is_some())
+    {
+        if matches!(
+            tool_choice,
+            DynamoToolChoice::Required | DynamoToolChoice::Named(_)
+        ) {
+            return Err(
+                "tool_choice 'required' or a named tool cannot be combined with \
+                response_format, regex, or ebnf: the tool-call constraint and the output \
+                constraint cannot both be honored."
+                    .into(),
+            );
+        }
+        tracing::warn!("Constrained decoding is not compatible with tool calls.");
+    }
     sampling
         .normalize(
             server_args.skip_tokenizer_init,
@@ -2182,8 +2323,8 @@ mod tests {
     use super::super::AppState;
     use super::super::template::ChatFormatter;
     use super::super::test_utils::{
-        body_json, chat_submitted, chunk, chunk_counted, mock_scheduler, post_json, senders,
-        server_args, take_generate,
+        body_json, chat_submitted, chatml_formatter, chunk, chunk_counted, mock_scheduler,
+        post_json, senders, server_args, take_generate,
     };
     use super::{
         ImageRoles, SamplingDefaults, apply_reasoning_overrides, chat_event_stream,
@@ -2290,6 +2431,214 @@ mod tests {
         .unwrap();
         assert_eq!(sampling.temperature, 1.0);
         assert_eq!(sampling.top_p, 1.0);
+    }
+
+    async fn chat_generation_request(
+        extra: Value,
+        parser: Option<&str>,
+    ) -> Result<super::GenerateRequest, axum::response::Response> {
+        let mut body = json!({
+            "model": "model",
+            "messages": [{"role": "user", "content": "hi"}],
+        });
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let (senders, mock) = mock_scheduler();
+        let app = routes().with_state(Arc::new(AppState {
+            senders,
+            response_buf: 8,
+            server_args: Arc::new(ServerArgs {
+                served_model_name: "model".into(),
+                tool_call_parser: parser.map(str::to_owned),
+                ..Default::default()
+            }),
+            chat_formatter: Some(chatml_formatter()),
+            tokenizer: None,
+            response_activity: Default::default(),
+        }));
+        tokio::time::timeout(RECV_TIMEOUT, async {
+            tokio::select! {
+                (_, _, request) = take_generate(&mock) => Ok(request),
+                response = post_json(app, "/v1/chat/completions", body) => Err(response),
+            }
+        })
+        .await
+        .expect("the route must submit or return an error")
+    }
+
+    #[tokio::test]
+    async fn chat_generation_controls_reach_the_scheduler() {
+        let sampling = chat_generation_request(
+            json!({
+                "max_tokens": 8,
+                "stop": "END",
+                "stop_token_ids": [21, "10.00", 12.0, true, false, "1_3"],
+                "stop_regex": ["BLUE", "GREEN"],
+                "regex": "Z",
+                "min_tokens": 1.0,
+                "no_stop_trim": true,
+            }),
+            None,
+        )
+        .await
+        .unwrap()
+        .sampling_params;
+        assert_eq!(
+            sampling.stop_token_ids.as_deref(),
+            Some(&[21, 10, 12, 1, 0, 13][..])
+        );
+        assert_eq!(sampling.stop_strs, ["<|endoftext|>", "<|im_end|>", "END"]);
+        assert_eq!(sampling.stop_regex_strs, ["BLUE", "GREEN"]);
+        assert_eq!(sampling.stop_regex_max_len, 5);
+        assert_eq!(sampling.regex.as_deref(), Some("Z"));
+        assert_eq!(sampling.min_new_tokens, 1);
+        assert!(sampling.no_stop_trim);
+    }
+
+    #[tokio::test]
+    async fn chat_generation_controls_preserve_existing_stops_and_defaults() {
+        let defaults = chat_generation_request(json!({"stop": ["END"]}), None)
+            .await
+            .unwrap()
+            .sampling_params;
+        assert_eq!(defaults.stop_strs, ["<|endoftext|>", "<|im_end|>", "END"]);
+        assert!(defaults.stop_token_ids.is_none());
+        assert!(defaults.stop_regex_strs.is_empty());
+        assert!(defaults.regex.is_none());
+        assert_eq!(defaults.min_new_tokens, 0);
+        assert!(!defaults.no_stop_trim);
+
+        let legacy = chat_generation_request(json!({"stop": [10, 11]}), None)
+            .await
+            .unwrap()
+            .sampling_params;
+        assert_eq!(legacy.stop_token_ids.as_deref(), Some(&[10, 11][..]));
+        assert!(legacy.stop_strs.is_empty());
+
+        let both = chat_generation_request(
+            json!({"stop": [10, 11], "stop_token_ids": [12], "stop_regex": "BLUE"}),
+            None,
+        )
+        .await
+        .unwrap()
+        .sampling_params;
+        assert_eq!(both.stop_token_ids.as_deref(), Some(&[10, 11, 12][..]));
+        assert!(both.stop_strs.is_empty());
+        assert_eq!(both.stop_regex_strs, ["BLUE"]);
+    }
+
+    #[tokio::test]
+    async fn chat_generation_controls_reject_invalid_values() {
+        for (extra, message) in [
+            (
+                json!({"min_tokens": 9, "max_completion_tokens": 8}),
+                "min_new_tokens must be in [0, max_new_tokens(8)]",
+            ),
+            (
+                json!({"min_tokens": -1}),
+                "min_new_tokens must be non-negative",
+            ),
+            (json!({"min_tokens": null}), "min_tokens"),
+            (json!({"min_tokens": 2.3}), "min_tokens"),
+            (json!({"min_tokens": "1e3"}), "min_tokens"),
+            (json!({"regex": 5}), "regex"),
+            (json!({"stop_token_ids": 5}), "stop_token_ids"),
+            (json!({"stop_token_ids": ["x"]}), "stop_token_ids"),
+            (
+                json!({"stop_token_ids": [9223372036854775808.0]}),
+                "stop_token_ids",
+            ),
+            (
+                json!({"stop_token_ids": ["9223372036854775808.00"]}),
+                "stop_token_ids",
+            ),
+            (json!({"stop_regex": ["BLUE", 3]}), "stop_regex"),
+            (json!({"stop_regex": "("}), "is invalid"),
+            (json!({"no_stop_trim": "maybe"}), "no_stop_trim"),
+            (json!({"no_stop_trim": null}), "no_stop_trim"),
+        ] {
+            let response = chat_generation_request(extra.clone(), None)
+                .await
+                .unwrap_err();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{extra}");
+            let body = body_json(response).await;
+            assert!(
+                body["error"]["message"].as_str().unwrap().contains(message),
+                "{body}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn chat_generation_regex_handles_active_tool_constraints() {
+        let parser = Some("qwen3_coder");
+        let mut extra = json!({
+            "tools": [{"type": "function", "function": {"name": "weather", "strict": true,
+                "parameters": {"type": "object", "properties": {}}}}],
+            "tool_choice": "auto",
+        });
+        let control = chat_generation_request(extra.clone(), parser)
+            .await
+            .unwrap()
+            .sampling_params;
+        assert!(control.structural_tag.is_some());
+
+        extra["regex"] = json!("");
+        let empty = chat_generation_request(extra.clone(), parser)
+            .await
+            .unwrap()
+            .sampling_params;
+        assert!(empty.regex.is_none());
+        assert_eq!(empty.structural_tag, control.structural_tag);
+
+        extra["regex"] = json!("Z");
+        let auto = chat_generation_request(extra.clone(), parser)
+            .await
+            .unwrap()
+            .sampling_params;
+        assert_eq!(auto.regex.as_deref(), Some("Z"));
+        assert!(auto.structural_tag.is_none());
+        assert!(auto.json_schema.is_none());
+
+        for choice in [
+            json!("required"),
+            json!({"type": "function", "function": {"name": "weather"}}),
+        ] {
+            extra["tool_choice"] = choice;
+            let response = chat_generation_request(extra.clone(), parser)
+                .await
+                .unwrap_err();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{extra}");
+            let body = body_json(response).await;
+            assert!(
+                body["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("cannot be combined"),
+                "{body}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn chat_generation_regex_conflicts_with_a_request_json_schema() {
+        let response = chat_generation_request(
+            json!({"regex": "Z", "response_format": {"type": "json_schema", "json_schema": {
+                "name": "result", "schema": {"type": "object"}, "strict": true,
+            }}}),
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = body_json(response).await;
+        assert!(
+            body["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("Only one of regex, json_schema")
+        );
     }
 
     /// Python `_apply_conversation_template`: template `stop_str` first, then
