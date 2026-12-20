@@ -78,6 +78,12 @@ pub async fn serve(
         shutdown.clone(),
     );
 
+    // Publish the launch media-URL policy before the first request can reach a
+    // downloader (`Server::start` validated it already; this is the entry point
+    // shared with router tests that build an app without booting a server).
+    if let Err(e) = server_args.configure_media_url_policy() {
+        tracing::error!(error = %e, "server_args: media URL policy rejected");
+    }
     let chat_formatter = openai::load_chat_support(&server_args);
     let state = Arc::new(AppState {
         senders,

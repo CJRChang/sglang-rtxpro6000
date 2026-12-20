@@ -881,6 +881,13 @@ class RustServer:
             # cached_tokens` only when it is set (`UsageProcessor`), so the Rust
             # usage emitters need the same answer or the two servers bill alike.
             enable_cache_report=sa.enable_cache_report,
+            # `--allowed-media-domains` / `--media-url-max-file-size-mb`: the
+            # remote-media policy the Rust downloader enforces. The list is what
+            # resolution already normalized (`_handle_media_url_security` →
+            # `configure_media_url_security`), and Rust re-validates it at boot;
+            # 0 keeps the per-file cap off, as it does on the Python path.
+            allowed_media_domains=list(sa.allowed_media_domains),
+            media_url_max_file_size_mb=sa.media_url_max_file_size_mb,
             # Not a `server_args` field: `TokenizerManager` derives it, and the
             # rust ingress needs the same number for its total-token check.
             num_reserved_tokens=compute_num_reserved_tokens(),

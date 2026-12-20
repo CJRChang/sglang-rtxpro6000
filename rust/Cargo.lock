@@ -3736,14 +3736,16 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "blake3",
+ "flate2",
  "half",
  "image",
  "numpy",
  "pyo3",
  "rayon",
+ "reqwest",
  "serde",
  "serde_json",
- "ureq",
+ "url",
 ]
 
 [[package]]
