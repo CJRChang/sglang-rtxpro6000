@@ -481,7 +481,7 @@ fn bypasses_proxy_in(
     let Some(host) = url.host_str() else {
         return false;
     };
-    ["NO_PROXY", "no_proxy"]
+    ["no_proxy", "NO_PROXY"]
         .into_iter()
         .filter_map(lookup)
         .find(|list| !list.trim().is_empty())
@@ -1164,6 +1164,45 @@ mod tests {
             None
         );
         assert_eq!(env_proxy_in(&http, &env(&[("HTTP_PROXY", "  ")])), None);
+    }
+
+    /// When both spellings are populated, the lowercase `no_proxy` wins outright
+    /// — it overrides `NO_PROXY` rather than unioning with it — and a blank or
+    /// missing lowercase value still falls back to the uppercase one.
+    #[test]
+    fn no_proxy_lowercase_beats_uppercase() {
+        let _env = env_guard(&[]);
+        let bypasses = |env: &[(&str, &str)], text: &str| {
+            let listed = fixed_env(env);
+            let url = Url::parse(text).unwrap();
+            bypasses_proxy_in(&url, spelt_port(&url, text), &listed)
+        };
+        // Conflicting lists: the host only the lowercase names bypasses, the host
+        // only the uppercase names does not, and neither host uses the union.
+        assert!(bypasses(
+            &[
+                ("NO_PROXY", "upper.internal"),
+                ("no_proxy", "lower.internal")
+            ],
+            "https://lower.internal/a"
+        ));
+        assert!(!bypasses(
+            &[
+                ("NO_PROXY", "upper.internal"),
+                ("no_proxy", "lower.internal")
+            ],
+            "https://upper.internal/a"
+        ));
+        // A blank lowercase value falls back to the uppercase one.
+        assert!(bypasses(
+            &[("NO_PROXY", "upper.internal"), ("no_proxy", "  ")],
+            "https://upper.internal/a"
+        ));
+        // Uppercase alone still bypasses, as before.
+        assert!(bypasses(
+            &[("NO_PROXY", "upper.internal")],
+            "https://upper.internal/a"
+        ));
     }
 
     /// The bypass decision, over an injected environment. An entry with a port
