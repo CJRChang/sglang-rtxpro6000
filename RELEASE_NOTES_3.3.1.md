@@ -24,11 +24,14 @@ We also tested the [container by digest](release-3.3.1.json). Codex streamed a r
 
 In your Codex profile for Penny, set `web_search = "disabled"`. Penny supports client tools but cannot run OpenAI’s hosted search. [Codex and Claude Code settings](CONFIGURATION.md#codex-and-claude-code)
 
-## Included changes
-
-- Client compatibility · [#306](https://github.com/jpezzulli/pennyroyal/pull/306) · [#310](https://github.com/jpezzulli/pennyroyal/pull/310) · [#311](https://github.com/jpezzulli/pennyroyal/pull/311) · [#312](https://github.com/jpezzulli/pennyroyal/pull/312)
-- Chat generation, tools and history · [#313](https://github.com/jpezzulli/pennyroyal/pull/313) · [#314](https://github.com/jpezzulli/pennyroyal/pull/314) · [#315](https://github.com/jpezzulli/pennyroyal/pull/315) · [#316](https://github.com/jpezzulli/pennyroyal/pull/316) · [#317](https://github.com/jpezzulli/pennyroyal/pull/317) · [#318](https://github.com/jpezzulli/pennyroyal/pull/318) · [#319](https://github.com/jpezzulli/pennyroyal/pull/319) · [#320](https://github.com/jpezzulli/pennyroyal/pull/320) · [#321](https://github.com/jpezzulli/pennyroyal/pull/321)
-- Remote images · [#322](https://github.com/jpezzulli/pennyroyal/pull/322) · [#323](https://github.com/jpezzulli/pennyroyal/pull/323)
-- Packaging, guides and qualification · [#307](https://github.com/jpezzulli/pennyroyal/pull/307) · [#308](https://github.com/jpezzulli/pennyroyal/pull/308) · [#324](https://github.com/jpezzulli/pennyroyal/pull/324)
-
 [Release record](release-3.3.1.json) · [3.3 feature release](RELEASE_NOTES_3.3.md)
+
+<details>
+<summary>Pull requests by area</summary>
+
+- **Client compatibility** [#306](https://github.com/jpezzulli/pennyroyal/pull/306) · [#310](https://github.com/jpezzulli/pennyroyal/pull/310) · [#311](https://github.com/jpezzulli/pennyroyal/pull/311) · [#312](https://github.com/jpezzulli/pennyroyal/pull/312)
+- **Chat generation, tools and history** [#313](https://github.com/jpezzulli/pennyroyal/pull/313) · [#314](https://github.com/jpezzulli/pennyroyal/pull/314) · [#315](https://github.com/jpezzulli/pennyroyal/pull/315) · [#316](https://github.com/jpezzulli/pennyroyal/pull/316) · [#317](https://github.com/jpezzulli/pennyroyal/pull/317) · [#318](https://github.com/jpezzulli/pennyroyal/pull/318) · [#319](https://github.com/jpezzulli/pennyroyal/pull/319) · [#320](https://github.com/jpezzulli/pennyroyal/pull/320) · [#321](https://github.com/jpezzulli/pennyroyal/pull/321)
+- **Remote images** [#322](https://github.com/jpezzulli/pennyroyal/pull/322) · [#323](https://github.com/jpezzulli/pennyroyal/pull/323)
+- **Packaging, guides and qualification** [#307](https://github.com/jpezzulli/pennyroyal/pull/307) · [#308](https://github.com/jpezzulli/pennyroyal/pull/308) · [#324](https://github.com/jpezzulli/pennyroyal/pull/324) · [#325](https://github.com/jpezzulli/pennyroyal/pull/325)
+
+</details>
