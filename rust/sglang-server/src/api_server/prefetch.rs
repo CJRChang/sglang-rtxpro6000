@@ -39,16 +39,33 @@ static PERMITS: Semaphore = Semaphore::const_new(32);
 /// of 64 MiB would already be resident. The driver keeps its own checks as the
 /// backstop for callers without a prefetch layer.
 pub async fn prefetch_all(requests: &mut [GenerateRequest]) -> Result<(), String> {
-    // Every fetch of the batch is concurrent (globally bounded inside
-    // `fetch_ordered`), and any failure rejects the whole call — a 400, as on
-    // the Python path.
-    async fn fill(req: &mut GenerateRequest) -> Result<(), String> {
-        match req.mm.as_deref_mut() {
-            Some(mm) => prefetch(mm).await,
-            None => Ok(()),
+    // Preflight the *whole* batch first: planning is where the item budget
+    // rejects, and an out-of-budget later member must 400 before an earlier
+    // member has a download under way — polling a per-request `prefetch` join
+    // directly starts the earlier fetches on first poll, whatever the later
+    // members plan to say.
+    let mut plans = Vec::with_capacity(requests.len());
+    for req in requests.iter() {
+        plans.push(plan_sources(req.mm.as_deref())?);
+    }
+    // Then every source of the batch fetches concurrently (globally bounded
+    // inside `fetch_ordered`), one whole-request allowance per member, and any
+    // failure still rejects the whole call — a 400, as on the Python path.
+    let fetched = futures::future::try_join_all(
+        plans
+            .into_iter()
+            .map(|sources| fetch_ordered(sources, MAX_REQUEST_BYTES)),
+    )
+    .await?;
+    // An empty result is "nothing to fetch": `prefetched` stays untouched.
+    for (req, bytes) in requests.iter_mut().zip(fetched) {
+        if !bytes.is_empty() {
+            req.mm
+                .as_deref_mut()
+                .expect("sources came from mm")
+                .prefetched = bytes;
         }
     }
-    futures::future::try_join_all(requests.iter_mut().map(fill)).await?;
     Ok(())
 }
 
@@ -191,21 +208,37 @@ mod tests {
         assert!(requests[1].mm.is_none());
     }
 
-    /// The item budget is per request, and it rejects before any fetch, even
-    /// when a batched sibling request would have fetched happily first (the
-    /// pre-batch refactor planned the whole batch up front; this is the
-    /// behaviour the per-request path must keep).
-    #[tokio::test]
-    async fn item_budget_is_per_request_in_a_batch() {
-        let addr = serve(vec![b"ok".to_vec()]);
-        let good = mm_request(Value::from(format!("http://{addr}/a.png")));
+    /// The item budget is per request, and the whole batch rejects before a
+    /// single fetch starts — even when an earlier, valid member would have
+    /// fetched happily first (the pre-batch refactor planned the whole batch up
+    /// front; this is the behaviour the per-request path must keep). Proven
+    /// deterministically with a dedicated current-thread runtime: a fetch is
+    /// the only thing here that starts a blocking-pool worker (the counted
+    /// callback runs on blocking-pool threads; `block_on` drives from the
+    /// caller's thread), and dropping the runtime runs every detached worker to
+    /// completion before the count is read — zero workers, zero fetch attempts.
+    #[test]
+    fn item_budget_is_per_request_in_a_batch() {
+        let workers = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = Arc::clone(&workers);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .on_thread_start(move || {
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            })
+            .build()
+            .unwrap();
+        // The good source points at the closed loopback port 1: were it ever
+        // fetched, the call would fail as a transport error, not as the item
+        // budget — and the worker that ran it would still be counted.
+        let good = mm_request(Value::from("http://127.0.0.1:1/a.png"));
         let too_many = mm_request(Value::Array(
             (0..=MAX_ITEMS_PER_REQUEST)
                 .map(|i| format!("/definitely/not/here-{i}.png").into())
                 .collect(),
         ));
         let mut requests = vec![good, too_many];
-        let err = prefetch_all(&mut requests).await.err().unwrap();
+        let err = rt.block_on(prefetch_all(&mut requests)).err().unwrap();
         assert_eq!(
             err,
             format!("multimodal request exceeds {MAX_ITEMS_PER_REQUEST} media items")
@@ -213,6 +246,16 @@ mod tests {
         assert!(
             requests[1].mm.as_ref().unwrap().prefetched.is_empty(),
             "{err}"
+        );
+        assert!(
+            requests[0].mm.as_ref().unwrap().prefetched.is_empty(),
+            "{err}"
+        );
+        drop(rt);
+        assert_eq!(
+            workers.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "an over-budget later member must 400 before the earlier member fetches"
         );
     }
 
