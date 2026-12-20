@@ -1,6 +1,6 @@
 # Penny Royal 3.3.1
 
-When we moved the API server to Rust in 3.3.0, we missed some of the ways clients send conversation history, tools and images. Codex could fail on the first message. Claude Code could hit an error when a tool returned an image or a reference to another tool. If you use either client, upgrade to 3.3.1.
+**We don’t recommend using 3.3.0.** When we moved the API server to Rust, we missed some of the ways clients send conversation history, tools and images. Codex could fail on the first message. Claude Code could hit an error when a tool returned an image or a reference to another tool. [Upgrade to 3.3.1](#update).
 
 ## What changed
 

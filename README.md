@@ -13,7 +13,7 @@ Run long conversations, coding agents, and tool-heavy workflows on one NVIDIA RT
 
 [Build and launch](#build-and-launch) · [Performance](#performance) · [Qualification](#qualification) · [Backends](BACKENDS.md) · [Documentation](#documentation)
 
-**[3.3.1 restores client compatibility](RELEASE_NOTES_3.3.1.md).** This patch fixes failed Codex conversations, Claude Code tool results and images, and Chat Completions settings that 3.3.0 ignored. We tested with Codex, Claude Code, Open WebUI and Pi. From 3.3.0, [rebuild the Rust HTTP server](BUILD.md#update-an-existing-install) or [update the container](docker/pennyroyal/README.md#start-and-verify).
+**We don’t recommend using 3.3.0.** [Penny Royal 3.3.1](RELEASE_NOTES_3.3.1.md) fixes failed Codex conversations, Claude Code tool results and images, and Chat Completions settings that 3.3.0 ignored. We tested with Codex, Claude Code, Open WebUI and Pi. To upgrade from 3.3.0, [rebuild the Rust HTTP server](BUILD.md#update-an-existing-install) or [update the container](docker/pennyroyal/README.md#start-and-verify).
 
 ## What's new in 3.3
 
