@@ -797,11 +797,11 @@ fn thinking_kwargs(
     if !raw["thinking"]["display"].is_null()
         && !matches!(
             raw["thinking"]["display"].as_str(),
-            Some("omitted" | "summarized")
+            Some("omitted" | "summarized" | "updates")
         )
     {
         return Err(Failure::invalid(
-            "thinking.display must be omitted or summarized",
+            "thinking.display must be omitted, summarized or updates",
         ));
     }
     if enabled && state.server_args.reasoning_parser.is_none() {
@@ -1172,7 +1172,12 @@ async fn run(state: &AppState, decoded: &Decoded, stream: bool) -> Result<Turn, 
     };
     Ok(Turn {
         options: ReplyOptions {
-            omit_thinking: decoded.raw["thinking"]["display"] == "omitted",
+            // Claude Code requests progress updates, a distinct channel that
+            // Flash-Next does not emit. Never substitute its raw reasoning.
+            omit_thinking: matches!(
+                decoded.raw["thinking"]["display"].as_str(),
+                Some("omitted" | "updates")
+            ),
             stop_sequences: decoded.request.stop_sequences.clone().unwrap_or_default(),
         },
         id,

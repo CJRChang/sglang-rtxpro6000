@@ -207,7 +207,9 @@ Both adapters accept inline PNG and JPEG images in user messages and tool
 results. Responses uses `input_image` with a data URL. Messages uses an
 `image` block with a base64 source. Remote image URLs and file references
 are unsupported. Messages can constrain a text response to a JSON schema or
-apply a tool constraint. Send those requests separately.
+apply a tool constraint. Send those requests separately. With
+`thinking.display` set to `omitted` or `updates`, Penny keeps reasoning
+private. Flash-Next does not generate separate progress summaries.
 
 ## Metrics and Grafana Live
 
