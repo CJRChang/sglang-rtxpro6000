@@ -137,6 +137,11 @@ IMAGE='ghcr.io/jpezzulli/sglang-rtxpro6000:v3.3.1'
 ```
 
 For Compose, set `PENNYROYAL_IMAGE` to the same reference.
+To pin the exact image we tested, use this reference in place of the tag.
+
+```text
+ghcr.io/jpezzulli/sglang-rtxpro6000@sha256:316871ad94783da6d08129f1cb530c9f210a44beb14088d9661b07696fc0aec2
+```
 
 **Upgrading from 3.3.0.** Keep your launch folder and mounted settings.
 Stop the old container and start the new image with the command above,

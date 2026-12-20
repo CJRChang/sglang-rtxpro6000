@@ -10,7 +10,7 @@ record](release-3.3.1.json) names the image identity.
 
 | Configuration | What we checked |
 |---|---|
-| One GPU, FR-Spec (`next`) | [December 18 native checks](RESULTS.md#qualification-by-revision) covered retrieval, cache reuse, Chat, Responses, Messages and vision. The [December 19 container check](release-3.3.json) also covered dependent tools. |
+| One GPU, FR-Spec (`next`) | [December 18 native checks](RESULTS.md#qualification-by-revision) covered retrieval, cache reuse, Chat, Responses, Messages and vision. The [3.3.1 container check](release-3.3.1.json) covered Codex, dependent tools, vision and redirected image URLs. |
 | Two GPUs (TP2) | We checked the launch settings on CPU. [Community GPU results](COMMUNITY-RESULTS.md#flash-next-on-two-gpus) cover the earlier test image, 3.2.1 and 3.2.2. |
 
 The 3.3.0 native run used xhigh reasoning and 48 GB of HiCache. The 3.3.0

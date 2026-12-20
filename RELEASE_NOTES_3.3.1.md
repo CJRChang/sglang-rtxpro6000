@@ -15,6 +15,8 @@ We ran Codex, Claude Code, Open WebUI and Pi against the native server on one RT
 
 All 18 generation requests finished normally across one, four, six and seven concurrent requests. GPU cache capacity stayed at **1,513,408 tokens**. [Native results and scope](RESULTS.md#penny-royal-331)
 
+We also tested the [container by digest](release-3.3.1.json). Codex streamed a reply, recalled it on the next turn and used the result of a shell command. The image passed the dependent tool and vision checks, including redirected image URLs across all three APIs.
+
 ## Update
 
 - [Native](BUILD.md#update-an-existing-install) — from 3.3.0, rebuild the Rust HTTP module and restart. Keep your FlashInfer build, Rust cache tree and W4 sampler libraries.

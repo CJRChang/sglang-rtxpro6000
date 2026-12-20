@@ -243,7 +243,98 @@
       "source": "798f979fb7749f56136e756f86ad0718ed079e69",
       "workflow": "https://github.com/jpezzulli/pennyroyal/actions/runs/50564443828",
       "build_tag": "ghcr.io/jpezzulli/sglang-rtxpro6000:build-798f979fb7749f56136e756f86ad0718ed079e69",
-      "verification": "Pending hosted image verification."
+      "verification": "Verified by digest on December 19, 2026. The hosted image passed package parity, LAN generation, Codex, dependent tools, vision and remote image checks on one RTX PRO 6000.",
+      "index_digest": "sha256:316871ad94783da6d08129f1cb530c9f210a44beb14088d9661b07696fc0aec2",
+      "image": "ghcr.io/jpezzulli/sglang-rtxpro6000@sha256:316871ad94783da6d08129f1cb530c9f210a44beb14088d9661b07696fc0aec2",
+      "linux_amd64_manifest": "sha256:5c03fbabc59193a8b552c1c8cf63d6b7c24db0d788ff6a02fbab553b7138c3b5",
+      "config_digest": "sha256:618e196c017544fd59dd2eabfbfa1baf615360df8521dfe8e11bf515e0bd4a4f",
+      "compressed_layer_bytes": 8000435851,
+      "oci_source": "https://github.com/jpezzulli/pennyroyal",
+      "image_bytes": 16972759518,
+      "flashinfer_sm120_module_sha256": "0f77aea153b6be3d42e2d54d80f4c894abfdd22b3aa67ec97cc7db5b53c1c4db",
+      "frontend_sha256": "8454d1fa6104cc2a5943a931e1bfe51480435ed26fd125d8100ac001dffe23f8",
+      "python": "3.12.13",
+      "image_parity_entries": 233,
+      "installed_distributions": 219,
+      "unexplained_package_differences": 0,
+      "flashinfer_sm120_aot": "0.7.5.post1",
+      "nixl_posix": "available",
+      "upstream_sglang": "0.5.19+g798f979fb774",
+      "banner": "Penny Royal 3.3.1 | source 798f979fb7",
+      "flashinfer_cache": "restored",
+      "hosted_workflow_seconds": 1291,
+      "flashinfer_install_check_seconds": 12.6,
+      "profile": "next",
+      "tp1_default_smoke": {
+        "date": "2026-12-19",
+        "hardware": "RTX PRO 6000 Blackwell 96 GB",
+        "model": "OrcaRouter Qwen3.8 Flash-Next ModelOpt NVFP4",
+        "profile": "next",
+        "scale_mode": "packed",
+        "mtp_policy": "fixed-w4",
+        "max_requests": 7,
+        "mamba_slots": 36,
+        "hicache_gb": 32,
+        "nixl": "off",
+        "stall_diagnostics": false,
+        "kv_dtype": "fp8_e4m3",
+        "gpu_kv_tokens": 1513408,
+        "host_kv_tokens": 2046912,
+        "lan_reply": "READY",
+        "loaded_modules": [
+          "_server",
+          "mem_cache",
+          "compact_air",
+          "compact_chain"
+        ],
+        "codex": {
+          "version": "0.179.0",
+          "streaming": true,
+          "follow_up_recall": true,
+          "shell_tool_execution": true,
+          "tool_result_consumed": true
+        },
+        "responses": {
+          "client_metadata_accepted": true,
+          "client_metadata_echoed": false,
+          "metadata_round_trip": true,
+          "encrypted_reasoning_emitted": false,
+          "standalone_page_replay": true,
+          "rejected_with_400": [
+            "unsupported include",
+            "unknown option",
+            "hosted web search"
+          ]
+        },
+        "dependent_tool_calls": [
+          "lookup_customer",
+          "list_orders"
+        ],
+        "vision_passed": true,
+        "remote_images": {
+          "local_http_redirect": true,
+          "routes": [
+            "Chat Completions",
+            "Responses",
+            "Messages",
+            "count_tokens"
+          ],
+          "chat_choices": 2,
+          "image_gets_for_two_choices": 1,
+          "inline_count": 671,
+          "redirected_count": 671,
+          "thinking_disabled": {
+            "count_tokens": 673,
+            "input_tokens": 33,
+            "cache_read_input_tokens": 640,
+            "total": 673
+          }
+        },
+        "messages_thinking_updates_passed": true,
+        "init": true,
+        "stop_timeout_s": 120,
+        "stop_elapsed_s": 13.8
+      }
     }
   },
   "pull_requests": [
