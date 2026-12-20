@@ -9,13 +9,6 @@
 
 # Penny Royal — Qwen3.8 Flash-Next on RTX PRO 6000
 
-> [!WARNING]
-> **Client compatibility update — December 19**
->
-> Pi and Open WebUI appear to be working well with 3.3.0. We’ve identified compatibility issues with Codex and are reviewing Claude Code support following the move to the Rust frontend.
->
-> If you rely on either client, please hold off on upgrading. We’re targeting a 3.3.1 compatibility release later today.
-
 Run long conversations, coding agents, and tool-heavy workflows on one NVIDIA RTX PRO 6000 Blackwell. Penny Royal runs Qwen3.8 Flash-Next ModelOpt NVFP4 with its native NEXTN prediction head and FR-Spec. Each request can use up to **524,288 tokens** of context. HiCache and NIXL let a conversation pick up from cached history, even after a server restart.
 
 [Build and launch](#build-and-launch) · [Performance](#performance) · [Qualification](#qualification) · [Backends](BACKENDS.md) · [Documentation](#documentation)
